@@ -26,23 +26,29 @@ class MediaStoreSaver(private val context: Context) {
         isVideo: Boolean,
         folder: String,
         subfolder: String?,
+        isAudio: Boolean = false,
     ): SavedMedia {
         if (!source.exists() || source.length() <= 0) {
             throw PinvaultException("El archivo descargado está vacío.")
         }
         val safeFolder = sanitizeSegment(folder, "Pinvault+")
         val safeSub = subfolder?.let { sanitizeSegment(it, "") }?.takeIf { it.isNotBlank() }
+        val baseDir = when {
+            isAudio -> Environment.DIRECTORY_MUSIC
+            isVideo -> Environment.DIRECTORY_MOVIES
+            else -> Environment.DIRECTORY_PICTURES
+        }
         val relative = buildString {
-            append(if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES)
+            append(baseDir)
             append('/').append(safeFolder)
             if (safeSub != null) append('/').append(safeSub)
         }
-        val finalName = uniqueNameInMediaStore(fileName, mime, isVideo, relative)
+        val finalName = uniqueNameInMediaStore(fileName, mime, isVideo, isAudio, relative)
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveScoped(source, finalName, mime, isVideo, relative)
+            saveScoped(source, finalName, mime, isVideo, isAudio, relative)
         } else {
-            saveLegacy(source, finalName, mime, isVideo, relative)
+            saveLegacy(source, finalName, mime, isVideo, isAudio, relative)
         }
     }
 
@@ -51,13 +57,14 @@ class MediaStoreSaver(private val context: Context) {
         fileName: String,
         mime: String,
         isVideo: Boolean,
+        isAudio: Boolean,
         relative: String,
     ): SavedMedia {
         val resolver = context.contentResolver
-        val collection = if (isVideo) {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val collection = when {
+            isAudio -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            isVideo -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            else -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -89,10 +96,15 @@ class MediaStoreSaver(private val context: Context) {
         fileName: String,
         mime: String,
         isVideo: Boolean,
+        isAudio: Boolean,
         relative: String,
     ): SavedMedia {
         val base = Environment.getExternalStoragePublicDirectory(
-            if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES,
+            when {
+                isAudio -> Environment.DIRECTORY_MUSIC
+                isVideo -> Environment.DIRECTORY_MOVIES
+                else -> Environment.DIRECTORY_PICTURES
+            },
         )
         val subPath = relative.substringAfter('/', "")
         val dir = if (subPath.isBlank()) base else File(base, subPath)
@@ -121,16 +133,17 @@ class MediaStoreSaver(private val context: Context) {
         fileName: String,
         mime: String,
         isVideo: Boolean,
+        isAudio: Boolean,
         relative: String,
     ): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // MediaStore permite nombres repetidos, pero evitamos confusión
             // comprobando la carpeta visible.
             val resolver = context.contentResolver
-            val collection = if (isVideo) {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val collection = when {
+                isAudio -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                isVideo -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                else -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             }
             val selection = "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
                 "${MediaStore.MediaColumns.RELATIVE_PATH}=?"
@@ -184,18 +197,29 @@ class MediaStoreSaver(private val context: Context) {
     }
 
     companion object {
-        fun mimeFor(extension: String, isVideo: Boolean): String {
+        fun mimeFor(extension: String, isVideo: Boolean, isAudio: Boolean = false): String {
             return when (extension.lowercase()) {
                 "jpg", "jpeg" -> "image/jpeg"
                 "png" -> "image/png"
                 "webp" -> "image/webp"
                 "gif" -> "image/gif"
-                "mp4", "m4v" -> "video/mp4"
-                "webm" -> "video/webm"
+                "mp4", "m4v" -> if (isAudio) "audio/mp4" else "video/mp4"
+                "m4a" -> "audio/mp4"
+                "mp3" -> "audio/mpeg"
+                "aac" -> "audio/aac"
+                "opus" -> "audio/opus"
+                "ogg", "oga" -> "audio/ogg"
+                "flac" -> "audio/flac"
+                "wav" -> "audio/wav"
+                "webm" -> if (isVideo) "video/webm" else "audio/webm"
                 "mkv" -> "video/x-matroska"
                 "ts" -> "video/mp2t"
                 "mov" -> "video/quicktime"
-                else -> if (isVideo) "video/mp4" else "image/jpeg"
+                else -> when {
+                    isAudio -> "audio/mpeg"
+                    isVideo -> "video/mp4"
+                    else -> "image/jpeg"
+                }
             }
         }
     }

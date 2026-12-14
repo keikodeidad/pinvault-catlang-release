@@ -26,6 +26,17 @@ String formatClock(int millis) {
   return '$dd/$mo $hh:$mm';
 }
 
+String formatDuration(int seconds) {
+  if (seconds <= 0) return '';
+  final h = seconds ~/ 3600;
+  final m = (seconds % 3600) ~/ 60;
+  final s = seconds % 60;
+  if (h > 0) {
+    return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+  return '$m:${s.toString().padLeft(2, '0')}';
+}
+
 String detectNetwork(String? input) {
   final value = (input ?? '').toLowerCase().trim();
   if (value.isEmpty) return 'unknown';
@@ -72,6 +83,10 @@ String kindLabel(String kind) {
       return 'Sección';
     case 'pin':
       return 'Pin';
+    case 'video':
+      return 'Video';
+    case 'audio':
+      return 'Audio';
     default:
       return 'Contenido';
   }

@@ -21,6 +21,9 @@ class AppState extends ChangeNotifier {
   String engineState = 'idle';
   String? engineMessage;
   String? engineVersion;
+  String? engineBundledVersion;
+  YouTubeSessionModel youtubeSession = YouTubeSessionModel.empty;
+  bool connectingSession = false;
   int tabIndex = 0;
 
   StreamSubscription<Map<String, dynamic>>? _subscription;
@@ -37,6 +40,7 @@ class AppState extends ChangeNotifier {
     }
     // Inicializar el motor yt-dlp en segundo plano al arrancar la app
     unawaited(core.initEngine().then((_) => refreshEngineStatus()));
+    unawaited(refreshYouTubeSession());
     try {
       final shared = await core.consumeSharedText();
       if (shared != null && shared.trim().isNotEmpty) {
@@ -85,15 +89,105 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<String?> startDownload({PreviewModel? target}) async {
+  Future<String?> startDownload({PreviewModel? target, List<PreviewItemModel>? selectedItems}) async {
     final item = target ?? preview;
     if (item == null) return null;
     error = null;
     notifyListeners();
     try {
-      final id = await core.download(url: item.url, settings: settings);
+      String url = item.url;
+      if (selectedItems != null && selectedItems.isNotEmpty) {
+        // Para descargas por lotes, pasamos los IDs seleccionados
+        url = '${item.url}?selected=${selectedItems.map((e) => e.id).join(',')}';
+      }
+      final id = await core.download(url: url, settings: settings);
       tabIndex = 2;
-      notice = 'Descarga añadida a la cola';
+      notice = selectedItems != null && selectedItems.length > 1
+          ? '${selectedItems.length} pines añadidos a la cola'
+          : 'Descarga añadida a la cola';
+      _noticeId++;
+      notifyListeners();
+      return id;
+    } catch (e) {
+      error = readableError(e);
+      notifyListeners();
+      return null;
+    }
+  }
+
+  /// Obtiene pines relacionados para un pin (Pinterest)
+  Future<List<PreviewItemModel>> fetchRelatedPins(String pinId, {int limit = 20}) async {
+    try {
+      return await core.relatedPins(pinId, limit: limit);
+    } catch (e) {
+      return const [];
+    }
+  }
+
+  Future<YouTubeVideoModel> resolveYouTube(String url) =>
+      core.youtubePreview(url);
+
+  Future<YouTubeVideoModel> resolveTikTok(String url) =>
+      core.tiktokPreview(url);
+
+  Future<String?> startYouTubeDownload({
+    required String url,
+    required String mode,
+    String? formatId,
+    String? audioFormatId,
+    int height = 0,
+    int mp3Bitrate = 0,
+    String? client,
+  }) async {
+    error = null;
+    notifyListeners();
+    try {
+      final id = await core.youtubeDownload(
+        url: url,
+        mode: mode,
+        settings: settings,
+        height: height,
+        formatId: formatId,
+        audioFormatId: audioFormatId,
+        mp3Bitrate: mp3Bitrate,
+        client: client,
+      );
+      notice = mode == 'audio'
+          ? 'Audio añadido a la cola'
+          : 'Video añadido a la cola';
+      _noticeId++;
+      notifyListeners();
+      return id;
+    } catch (e) {
+      error = readableError(e);
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<String?> startTikTokDownload({
+    required String url,
+    required String mode,
+    String? formatId,
+    String? audioFormatId,
+    int height = 0,
+    int mp3Bitrate = 0,
+  }) async {
+    error = null;
+    notifyListeners();
+    try {
+      final id = await core.tiktokDownload(
+        url: url,
+        mode: mode,
+        settings: settings,
+        height: height,
+        formatId: formatId,
+        audioFormatId: audioFormatId,
+        mp3Bitrate: mp3Bitrate,
+      );
+      notice = mode == 'audio'
+          ? 'Audio añadido a la cola'
+          : 'Video añadido a la cola';
       _noticeId++;
       notifyListeners();
       return id;
@@ -129,6 +223,7 @@ class AppState extends ChangeNotifier {
       engineState = status['ready'] == true ? 'ready' : 'idle';
       engineMessage = status['error'] as String?;
       engineVersion = status['version'] as String?;
+      engineBundledVersion = status['bundledVersion'] as String?;
       notifyListeners();
     } catch (_) {
       // El motor se inicia al primer video.
@@ -142,6 +237,73 @@ class AppState extends ChangeNotifier {
       // El detalle queda en engineMessage vía engineStatus.
     }
     await refreshEngineStatus();
+  }
+
+  Future<bool> updateEngine() async {
+    engineState = 'updating';
+    engineMessage = 'Buscando la última versión de yt-dlp…';
+    notifyListeners();
+    try {
+      final result = await core.updateEngine();
+      engineVersion = result['version'] as String? ?? engineVersion;
+      engineState = 'ready';
+      engineMessage = null;
+      notice = 'yt-dlp actualizado${engineVersion != null ? ': $engineVersion' : ''}';
+      _noticeId++;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      engineState = 'idle';
+      engineMessage = readableError(e);
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> refreshYouTubeSession() async {
+    try {
+      youtubeSession = await core.youtubeSession();
+      notifyListeners();
+    } catch (_) {
+      // El canal aún no está listo (por ejemplo en pruebas de widgets).
+    }
+  }
+
+  /// Abre el navegador integrado para iniciar sesión en YouTube.
+  Future<YouTubeSessionModel?> connectYouTube() async {
+    if (connectingSession) return null;
+    connectingSession = true;
+    notifyListeners();
+    try {
+      youtubeSession = await core.connectYouTube();
+      notice = youtubeSession.loggedIn
+          ? 'Sesión de YouTube conectada'
+          : 'Cookies de YouTube guardadas';
+      _noticeId++;
+      notifyListeners();
+      return youtubeSession;
+    } catch (e) {
+      error = readableError(e);
+      notice = error;
+      _noticeId++;
+      notifyListeners();
+      return null;
+    } finally {
+      connectingSession = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> clearYouTubeSession() async {
+    try {
+      youtubeSession = await core.clearYouTubeSession();
+      notice = 'Sesión de YouTube cerrada';
+      _noticeId++;
+      notifyListeners();
+    } catch (e) {
+      error = readableError(e);
+      notifyListeners();
+    }
   }
 
   Future<bool> openGallery() async {
@@ -208,6 +370,14 @@ class AppState extends ChangeNotifier {
       engineState = '${event['state'] ?? 'idle'}';
       engineMessage = event['message'] as String?;
       notifyListeners();
+    } else if (type == 'youtubeSession') {
+      final raw = event['session'];
+      if (raw is Map) {
+        youtubeSession = YouTubeSessionModel.fromMap(
+          Map<String, dynamic>.from(raw),
+        );
+        notifyListeners();
+      }
     }
   }
 

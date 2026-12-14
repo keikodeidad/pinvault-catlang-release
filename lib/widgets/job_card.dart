@@ -38,6 +38,17 @@ class JobCard extends StatelessWidget {
     final isActive = job.isActive;
     final showIndeterminate =
         isActive && job.total == 0 && job.status == 'resolving';
+    final isAudio = job.isAudio;
+    final iconGradient = job.isBoard
+        ? PinGradients.violet
+        : job.isYouTube
+            ? PinGradients.networkYoutube
+            : PinGradients.accent;
+    final icon = job.isYouTube
+        ? (isAudio ? Icons.music_note_rounded : Icons.play_arrow_rounded)
+        : job.isBoard
+            ? Icons.dashboard_customize_rounded
+            : Icons.push_pin_rounded;
 
     return SurfaceCard(
       padding: const EdgeInsets.all(16),
@@ -51,15 +62,11 @@ class JobCard extends StatelessWidget {
                 width: 42,
                 height: 42,
                 decoration: BoxDecoration(
-                  gradient: job.isBoard
-                      ? PinGradients.violet
-                      : PinGradients.accent,
+                  gradient: iconGradient,
                   borderRadius: BorderRadius.circular(13),
                 ),
                 child: Icon(
-                  job.isBoard
-                      ? Icons.dashboard_customize_rounded
-                      : Icons.push_pin_rounded,
+                  icon,
                   color: Colors.white,
                   size: 21,
                 ),

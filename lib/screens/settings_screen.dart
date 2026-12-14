@@ -44,7 +44,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _SettingRow(
                   icon: Icons.folder_rounded,
                   title: 'Carpeta principal',
-                  subtitle: 'Pictures/${settings.folder} · Movies/${settings.folder}',
+                  subtitle:
+                      'Pictures/${settings.folder} · Movies/${settings.folder} · Music/${settings.folder}',
                   onTap: () => _editFolder(context, settings),
                   trailing: const Icon(Icons.edit_rounded, size: 17),
                 ),
@@ -181,7 +182,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 20),
           const SectionTitle(
             title: 'Motor',
-            subtitle: 'yt-dlp + FFmpeg para videos HLS',
+            subtitle: 'yt-dlp + FFmpeg para video y audio',
           ),
           SurfaceCard(
             padding: const EdgeInsets.all(16),
@@ -190,17 +191,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _SettingRow(
                   icon: Icons.bolt_rounded,
                   title: 'Estado del motor',
-                  subtitle: app.engineState == 'ready'
-                      ? (app.engineVersion != null
-                          ? 'yt-dlp ${app.engineVersion} · listo'
-                          : 'Inicializado y listo')
-                      : (app.engineMessage ??
-                          'Se inicializa al descargar el primer video'),
+                  subtitle: app.engineState == 'updating'
+                      ? (app.engineMessage ?? 'Actualizando yt-dlp…')
+                      : app.engineState == 'ready'
+                          ? (app.engineVersion != null
+                              ? 'yt-dlp ${app.engineVersion} · listo'
+                              : 'Inicializado y listo')
+                          : (app.engineMessage ??
+                              'Se inicializa al descargar el primer video'),
                   trailing: NetworkBadge(
-                    label: app.engineState == 'ready' ? 'Listo' : 'En espera',
-                    icon: app.engineState == 'ready'
-                        ? Icons.check_circle_rounded
-                        : Icons.hourglass_empty_rounded,
+                    label: app.engineState == 'updating'
+                        ? 'Actualizando'
+                        : app.engineState == 'ready'
+                            ? 'Listo'
+                            : 'En espera',
+                    icon: app.engineState == 'updating'
+                        ? Icons.sync_rounded
+                        : app.engineState == 'ready'
+                            ? Icons.check_circle_rounded
+                            : Icons.hourglass_empty_rounded,
                     color: app.engineState == 'ready'
                         ? PinColors.mint
                         : PinColors.amber,
@@ -226,6 +235,89 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                   trailing: const Icon(Icons.refresh_rounded, size: 18),
                 ),
+                const Divider(height: 22),
+                _SettingRow(
+                  icon: Icons.system_update_rounded,
+                  title: 'Actualizar yt-dlp',
+                  subtitle: app.engineBundledVersion != null
+                      ? 'Incluido: ${app.engineBundledVersion} · busca la última versión estable'
+                      : 'Busca la última versión estable en GitHub',
+                  onTap: app.engineState == 'updating'
+                      ? null
+                      : () async {
+                          final ok = await app.updateEngine();
+                          if (!context.mounted) return;
+                          showPinSnack(
+                            context,
+                            ok
+                                ? 'yt-dlp listo${app.engineVersion != null ? ': ${app.engineVersion}' : ''}'
+                                : (app.engineMessage ??
+                                    'No pude actualizar yt-dlp.'),
+                            error: !ok,
+                          );
+                        },
+                  trailing: app.engineState == 'updating'
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_rounded, size: 18),
+                ),
+                const Divider(height: 22),
+                _SettingRow(
+                  icon: Icons.verified_user_rounded,
+                  title: 'Sesión de YouTube',
+                  subtitle: app.youtubeSession.hasSession
+                      ? '${app.youtubeSession.detail} · cookies para yt-dlp'
+                      : 'Opcional · conecta tu cuenta para evitar bloqueos anti-bot',
+                  onTap: app.connectingSession
+                      ? null
+                      : () async {
+                          final session = await app.connectYouTube();
+                          if (!context.mounted) return;
+                          if (session == null) {
+                            showPinSnack(
+                              context,
+                              app.error ?? 'No pude abrir el navegador.',
+                              error: true,
+                            );
+                            return;
+                          }
+                          showPinSnack(
+                            context,
+                            session.loggedIn
+                                ? 'Sesión de YouTube conectada'
+                                : 'Cookies guardadas. Inicia sesión en YouTube para más compatibilidad.',
+                          );
+                        },
+                  trailing: app.connectingSession
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          app.youtubeSession.hasSession
+                              ? Icons.refresh_rounded
+                              : Icons.login_rounded,
+                          size: 18,
+                        ),
+                ),
+                if (app.youtubeSession.hasSession) ...[
+                  const Divider(height: 22),
+                  _SettingRow(
+                    icon: Icons.logout_rounded,
+                    title: 'Cerrar sesión de YouTube',
+                    subtitle: 'Borra las cookies guardadas de la app',
+                    onTap: () async {
+                      await app.clearYouTubeSession();
+                      if (!context.mounted) return;
+                      showPinSnack(context, 'Sesión de YouTube cerrada');
+                    },
+                    trailing: const Icon(Icons.delete_outline_rounded, size: 18),
+                  ),
+                ],
               ],
             ),
           ),
@@ -289,7 +381,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 10),
             Text(
-              'Se creará dentro de Pictures y Movies.',
+              'Se creará dentro de Pictures, Movies y Music.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],

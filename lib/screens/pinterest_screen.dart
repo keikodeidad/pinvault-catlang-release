@@ -9,6 +9,8 @@ import '../widgets/job_card.dart';
 import '../widgets/link_analyzer.dart';
 import '../widgets/preview_card.dart';
 import 'preview_page.dart';
+import 'tiktok_screen.dart';
+import 'youtube_screen.dart';
 
 class PinterestScreen extends StatefulWidget {
   const PinterestScreen({super.key});
@@ -100,6 +102,15 @@ class _PinterestScreenState extends State<PinterestScreen> {
                           builder: (_) => PreviewPage(preview: preview),
                         ),
                       ),
+                      onSelect: preview.isBoard
+                          ? () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => PreviewPage(preview: preview),
+                              ),
+                            ).then((_) {
+                              // La PreviewPage maneja su propio estado de selección
+                            })
+                          : null,
                     ),
                   ],
                   if (app.error != null && preview == null && !app.analyzing)
@@ -135,7 +146,21 @@ class _PinterestScreenState extends State<PinterestScreen> {
                     ),
                   ),
                   _NetworkStrip(onOpen: (network) {
-                    app.setTab(1);
+                    if (network == 'youtube') {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const YoutubeScreen(),
+                        ),
+                      );
+                    } else if (network == 'tiktok') {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const TikTokScreen(),
+                        ),
+                      );
+                    } else {
+                      app.setTab(1);
+                    }
                   }),
                   const SizedBox(height: 24),
                   SurfaceCard(

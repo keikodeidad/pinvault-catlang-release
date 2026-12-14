@@ -114,6 +114,7 @@ class JobModel {
   const JobModel({
     required this.id,
     required this.url,
+    required this.network,
     required this.kind,
     required this.title,
     required this.status,
@@ -132,6 +133,7 @@ class JobModel {
 
   final String id;
   final String url;
+  final String network;
   final String kind;
   final String title;
   final String status;
@@ -154,9 +156,14 @@ class JobModel {
 
   bool get isBoard => kind == 'board' || kind == 'section';
 
+  bool get isYouTube => network == 'youtube';
+
+  bool get isAudio => kind == 'audio';
+
   double get progress {
     if (total > 0) {
-      return (completed / total).clamp(0.0, 1.0);
+      final inItem = currentProgress.clamp(0.0, 1.0);
+      return ((completed + inItem) / total).clamp(0.0, 1.0);
     }
     return currentProgress.clamp(0.0, 1.0);
   }
@@ -185,6 +192,7 @@ class JobModel {
     return JobModel(
       id: '${map['id'] ?? ''}',
       url: '${map['url'] ?? ''}',
+      network: '${map['network'] ?? 'pinterest'}',
       kind: '${map['kind'] ?? ''}',
       title: '${map['title'] ?? 'Descarga'}',
       status: '${map['status'] ?? 'queued'}',
@@ -202,6 +210,181 @@ class JobModel {
           .whereType<Map>()
           .map((e) => JobItemModel.fromMap(Map<String, dynamic>.from(e)))
           .toList(growable: false),
+    );
+  }
+}
+
+class YouTubeQualityModel {
+  const YouTubeQualityModel({
+    required this.height,
+    required this.width,
+    required this.videoHeight,
+    required this.fps,
+    required this.ext,
+    required this.codec,
+    required this.dynamicRange,
+    required this.bytes,
+    required this.formatId,
+    required this.muxed,
+  });
+
+  final int height;
+  final int width;
+  final int videoHeight;
+  final double fps;
+  final String ext;
+  final String codec;
+  final String? dynamicRange;
+  final int bytes;
+  final String formatId;
+  final bool muxed;
+
+  String get tag {
+    if (height >= 2160) return '4K';
+    if (height >= 1440) return '2K';
+    return '${height}p';
+  }
+
+  String get label {
+    final buffer = StringBuffer(tag);
+    if (fps >= 48) buffer.write(' · ${fps.round()} fps');
+    if (dynamicRange != null && dynamicRange!.isNotEmpty) {
+      buffer.write(' · $dynamicRange');
+    }
+    return buffer.toString();
+  }
+
+  factory YouTubeQualityModel.fromMap(Map<String, dynamic> map) {
+    return YouTubeQualityModel(
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      videoHeight: (map['videoHeight'] as num?)?.toInt() ?? 0,
+      fps: (map['fps'] as num?)?.toDouble() ?? 0,
+      ext: '${map['ext'] ?? ''}',
+      codec: '${map['codec'] ?? ''}',
+      dynamicRange: map['dynamicRange'] as String?,
+      bytes: (map['bytes'] as num?)?.toInt() ?? 0,
+      formatId: '${map['formatId'] ?? ''}',
+      muxed: map['muxed'] as bool? ?? false,
+    );
+  }
+}
+
+class YouTubeAudioModel {
+  const YouTubeAudioModel({
+    required this.formatId,
+    required this.ext,
+    required this.abr,
+    required this.codec,
+    required this.bytes,
+    required this.label,
+  });
+
+  final String formatId;
+  final String ext;
+  final double abr;
+  final String codec;
+  final int bytes;
+  final String label;
+
+  factory YouTubeAudioModel.fromMap(Map<String, dynamic> map) {
+    return YouTubeAudioModel(
+      formatId: '${map['formatId'] ?? ''}',
+      ext: '${map['ext'] ?? ''}',
+      abr: (map['abr'] as num?)?.toDouble() ?? 0,
+      codec: '${map['codec'] ?? ''}',
+      bytes: (map['bytes'] as num?)?.toInt() ?? 0,
+      label: '${map['label'] ?? 'Audio'}',
+    );
+  }
+}
+
+class YouTubeVideoModel {
+  const YouTubeVideoModel({
+    required this.id,
+    required this.title,
+    required this.author,
+    required this.thumbnail,
+    required this.duration,
+    required this.isLive,
+    required this.url,
+    required this.videoQualities,
+    required this.audioQualities,
+    this.client,
+  });
+
+  final String id;
+  final String title;
+  final String? author;
+  final String? thumbnail;
+  final int duration;
+  final bool isLive;
+  final String url;
+  final List<YouTubeQualityModel> videoQualities;
+  final List<YouTubeAudioModel> audioQualities;
+
+  /// Cliente de yt-dlp que resolvió los formatos ("default", "web",
+  /// "visionos"...). Se devuelve al descargar para que los format_id
+  /// coincidan con la vista previa.
+  final String? client;
+
+  factory YouTubeVideoModel.fromMap(Map<String, dynamic> map) {
+    final video = (map['videoQualities'] as List?) ?? const [];
+    final audio = (map['audioQualities'] as List?) ?? const [];
+    return YouTubeVideoModel(
+      id: '${map['id'] ?? ''}',
+      title: '${map['title'] ?? 'Video de YouTube'}',
+      author: map['author'] as String?,
+      thumbnail: map['thumbnail'] as String?,
+      duration: (map['duration'] as num?)?.toInt() ?? 0,
+      isLive: map['isLive'] as bool? ?? false,
+      url: '${map['url'] ?? ''}',
+      client: map['client'] as String?,
+      videoQualities: video
+          .whereType<Map>()
+          .map((e) => YouTubeQualityModel.fromMap(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      audioQualities: audio
+          .whereType<Map>()
+          .map((e) => YouTubeAudioModel.fromMap(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+    );
+  }
+}
+
+/// Estado de la sesión de YouTube guardada como cookies.txt para yt-dlp.
+class YouTubeSessionModel {
+  const YouTubeSessionModel({
+    required this.hasSession,
+    required this.loggedIn,
+    required this.count,
+    required this.savedAt,
+  });
+
+  final bool hasSession;
+  final bool loggedIn;
+  final int count;
+  final int savedAt;
+
+  static const empty = YouTubeSessionModel(
+    hasSession: false,
+    loggedIn: false,
+    count: 0,
+    savedAt: 0,
+  );
+
+  String get detail {
+    if (!hasSession) return 'Sin sesión';
+    final cookies = '$count cookies';
+    return loggedIn ? 'Cuenta conectada · $cookies' : 'Cookies guardadas · $cookies';
+  }
+
+  factory YouTubeSessionModel.fromMap(Map<String, dynamic> map) {
+    return YouTubeSessionModel(
+      hasSession: map['hasSession'] as bool? ?? false,
+      loggedIn: map['loggedIn'] as bool? ?? false,
+      count: (map['count'] as num?)?.toInt() ?? 0,
+      savedAt: (map['savedAt'] as num?)?.toInt() ?? 0,
     );
   }
 }

@@ -1,16 +1,17 @@
 # Pinvault+ — Arquitectura
 
-Pinvault+ es una app Android para guardar contenido público de Pinterest (y, más adelante,
-TikTok, X/Twitter y YouTube). La interfaz está hecha en **Flutter** y toda la lógica de red,
+Pinvault+ es una app Android para guardar contenido público de Pinterest y YouTube (más
+adelante, TikTok y X/Twitter). La interfaz está hecha en **Flutter** y toda la lógica de red,
 extracción y guardado vive en **Kotlin**, expuesta a Flutter con canales de plataforma.
 
 ```
 ┌──────────────────────────── Flutter (lib/) ────────────────────────────┐
 │  main.dart → AppShell (NavigationBar + IndexedStack)                   │
 │    ├─ PinterestScreen   analizador + vista previa + actividad          │
-│    ├─ NetworksScreen    ventanas por red (Pinterest activa)            │
+│    ├─ YoutubeScreen     enlace + video/audio + calidades (ruta propia) │
+│    ├─ NetworksScreen    ventanas por red (Pinterest y YouTube activas) │
 │    ├─ DownloadsScreen   cola, progreso, historial                      │
-│    └─ SettingsScreen    carpeta, calidad, videos, tema                 │
+│    └─ SettingsScreen    carpeta, calidad, motor yt-dlp, tema           │
 │                                                                        │
 │  core/app_state.dart    estado global (ChangeNotifier)                 │
 │  core/pinvault_core.dart MethodChannel + EventChannel                  │
@@ -23,9 +24,10 @@ extracción y guardado vive en **Kotlin**, expuesta a Flutter con canales de pla
 │  PinterestApi        recursos web públicos + fallback HTML             │
 │  PinterestUrl        parser de pins, tableros, secciones y pin.it      │
 │  PinterestHtml       estado incrustado (__PWS_INITIAL_PROPS__/relay)   │
+│  YouTubeApi          valida Shorts/watch y normaliza formatos          │
 │  DownloadManager     cola, concurrencia, progreso, cancelación         │
 │  MediaStoreSaver     guardado scoped (Q+) y legado (<Q)                │
-│  VideoEngine         yt-dlp + FFmpeg para HLS y redes futuras          │
+│  VideoEngine         yt-dlp + FFmpeg (HLS, YouTube, audio y update)    │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -83,6 +85,76 @@ Detalles de robustez:
 - Imágenes: se prefiere `images.orig.url`; si no existe, la mayor resolución disponible.
 - Videos: Pinterest suele exponer solo HLS (`V_HLSV4` / `.m3u8`), por eso yt-dlp es
   obligatorio para pines de video y stories con video.
+
+## YouTube (video y audio)
+
+1. `YoutubeScreen` acepta watch, Shorts, live terminado, youtu.be, embed, music y un id
+   suelto de 11 caracteres; `YouTubeApi.normalize` lo reduce a `watch?v=<id>` (descarta
+   listas y parámetros).
+2. `youtubePreview` ejecuta `yt-dlp -J --no-playlist` y `YouTubeApi.parse` construye dos
+   listas dinámicas:
+   - **Video**: agrupa por lado corto `min(width, height)` para que los Shorts verticales
+     se etiqueten por su lado corto (1080p, 1440p, 2160p…). Se descartan storyboards
+     (`mhtml`, lado < 144) y los formatos HLS/m3u8 (duplican los DASH y suelen dar 403);
+     se prefiere MP4 + H.264 y luego AV1. Se guarda el `format_id` exacto.
+   - **Audio**: todos los formatos solo-audio (sin duplicados `-drc` ni m3u8), con su
+     códec y kbps; además la UI añade presets MP3 320/256/192/128/96.
+3. La UI permite elegir Video o Audio y la calidad exacta antes de descargar.
+4. `youtubeDownload` crea un job con `network = "youtube"` y `kind = "video" | "audio"`.
+   El job vuelve a resolver el video (para no confiar en la vista previa) y llama a
+   `VideoEngine.downloadYouTube`:
+   - Video: `-f "<formatId>+ba[ext=m4a]/<formatId>+ba/<formatId>"` y
+     `--merge-output-format mp4/mkv`. Preferir M4A evita MKV cuando hay AAC.
+   - Audio original: `-f "ba/b" -x --audio-format best` (conserva M4A/Opus).
+   - MP3: `-f "ba/b" -x --audio-format mp3 --audio-quality <kbps>K` con FFmpeg.
+5. Se guarda en `Movies/Pinvault+` (video, MIME según extensión) o
+   `Music/Pinvault+` (audio) vía `MediaStoreSaver`.
+6. Los directos en curso se rechazan con un mensaje claro; los errores habituales de
+   yt-dlp (bot check, privado, edad, 403…) se traducen en `YouTubeApi.friendlyMessage`.
+
+### Clientes de yt-dlp y bloqueo anti-bot
+
+youtubedl-android no incluye un runtime JS (Deno/QuickJS), así que yt-dlp no puede
+generar PO tokens. En la práctica sólo el cliente `visionos` devuelve formatos sin
+token; `web`, `android`, `tv_samsung`, `web_embedded`… responden
+`Sign in to confirm you're not a bot` o `No video formats found!`.
+
+- `YouTubeApi.clientAttempts(hasSession)` define el orden:
+  - **Sin cuenta**: `null` (yt-dlp elige `visionos`) → `ios_producer` → `tv_samsung`
+    → `web_embedded` → `mweb` → `android`.
+  - **Con cuenta**: `web` (las cookies evitan el bot check) → `tv_samsung` →
+    `web_embedded` → `null` → `ios_producer`.
+- `isRetryable` / `isFatal` deciden si merece la pena probar otro cliente (403, DRM,
+  “No video formats found”, 429, timeout) o si el vídeo es privado, de miembros, tiene
+  restricción de edad, etc.
+- La vista previa devuelve el cliente que resolvió los formatos; la descarga lo
+  reintenta primero para que los `format_id` sigan siendo válidos y, si ese cliente
+  falla, cae a la calidad automática antes de cambiar de cliente.
+
+### Sesión de YouTube (WebView + cookies)
+
+- `YouTubeLoginActivity` abre `m.youtube.com` en un `WebView` con user-agent de Chrome
+  (sin `wv`) y un botón **Vista escritorio** por si Google rechaza el login móvil.
+- **Listo** lee `CookieManager.getCookie()` para `.youtube.com` y `.google.com`, descarta
+  `__Host-*` y guarda `filesDir/cookies/youtube.txt` en formato Netscape vía
+  `CookieStore` (también `savedAt`, `loggedIn` y nº de cookies en `SharedPreferences`).
+- Se considera sesión iniciada si aparece `LOGIN_INFO`, `SID`, `SAPISID`,
+  `__Secure-1PSID` o `__Secure-3PSID`. **Sólo entonces** se pasa `--cookies` a yt-dlp:
+  YouTube deja cookies incluso sin cuenta y usarlas forzaría clientes autenticados.
+- La pantalla de YouTube y **Ajustes** muestran el estado (cuenta conectada / cookies sin
+  cuenta / sin sesión), permiten renovarla y cerrarla (borra el archivo y las cookies del
+  WebView). El cambio llega a Flutter por el evento `{type: "youtubeSession"}`.
+
+### yt-dlp empaquetado y actualización
+
+- El binario viaja en `android/app/src/main/res/raw/ytdlp` (zipapp `2026.12.12`, porque el
+  `2024.09.27` de youtubedl-android 0.17.4 ya no resuelve YouTube).
+- La librería solo copia el recurso si el binario extraído no existe. `VideoEngine`
+  guarda la versión empaquetada en `SharedPreferences (pinvault)` y, si cambia, borra
+  `noBackupFilesDir/youtubedl-android/yt-dlp/yt-dlp` para forzar la recopia, respetando
+  la versión que el usuario haya actualizado desde Ajustes.
+- **Ajustes → Actualizar yt-dlp** llama a `YoutubeDL.updateYoutubeDL(STABLE)` y guarda la
+  versión resultante; los eventos `{type: "engine", state: ...}` informan del progreso.
 
 ## Cola de descargas
 
@@ -150,8 +222,8 @@ hilo principal.
 1. **TikTok / X / YouTube**: reutilizan `VideoEngine` (yt-dlp ya soporta las tres).
    Falta un extractor de metadatos por red y su ventana dedicada (la tarjeta ya existe en
    `NetworksScreen`).
-2. **WebView + cookies**: para contenido que requiere sesión. Las cookies se inyectarían
-   en `OkHttp` y en yt-dlp (`--cookies`), guardadas cifradas con Android Keystore.
+2. **WebView + cookies**: YouTube ya lo usa (ver arriba); falta aplicarlo a TikTok/X y
+   cifrar `cookies.txt` con Android Keystore.
 3. **Servicio en primer plano**: mantener la cola viva con notificación de progreso y
    supervivencia al cerrar la app (`ForegroundService` + `DownloadManager` como singleton).
 4. **Burbuja flotante**: `SYSTEM_ALERT_WINDOW` + `Service` para pegar enlaces sobre

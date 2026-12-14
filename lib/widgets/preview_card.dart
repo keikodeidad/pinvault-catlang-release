@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../core/format.dart';
 import '../core/models.dart';
@@ -11,6 +12,7 @@ class PreviewCard extends StatelessWidget {
     required this.preview,
     required this.onDownload,
     this.onOpen,
+    this.onSelect,
     this.busy = false,
     this.compact = false,
   });
@@ -18,6 +20,7 @@ class PreviewCard extends StatelessWidget {
   final PreviewModel preview;
   final VoidCallback onDownload;
   final VoidCallback? onOpen;
+  final VoidCallback? onSelect;
   final bool busy;
   final bool compact;
 
@@ -187,6 +190,23 @@ class PreviewCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (preview.isBoard && onSelect != null) ...[
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        height: 54,
+                        width: 54,
+                        child: OutlinedButton(
+                          onPressed: busy ? null : onSelect,
+                          style: OutlinedButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                          ),
+                          child: const Icon(Icons.checklist_rounded, size: 20),
+                        ),
+                      ),
+                    ],
                     if (onOpen != null) ...[
                       const SizedBox(width: 10),
                       SizedBox(
@@ -204,6 +224,24 @@ class PreviewCard extends StatelessWidget {
                         ),
                       ),
                     ],
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      height: 54,
+                      width: 54,
+                      child: OutlinedButton(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: preview.url));
+                          showPinSnack(context, 'Enlace copiado');
+                        },
+                        style: OutlinedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                        ),
+                        child: const Icon(Icons.content_copy_rounded, size: 20),
+                      ),
+                    ),
                   ],
                 ),
               ],

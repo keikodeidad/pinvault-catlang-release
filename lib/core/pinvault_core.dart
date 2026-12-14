@@ -43,6 +43,70 @@ class PinvaultCore {
     return result;
   }
 
+  Future<YouTubeVideoModel> youtubePreview(String url) async {
+    final result = await _methods.invokeMethod<dynamic>('youtubePreview', {
+      'url': url,
+    });
+    return YouTubeVideoModel.fromMap(_map(result));
+  }
+
+  Future<String> youtubeDownload({
+    required String url,
+    required String mode,
+    required SettingsModel settings,
+    int height = 0,
+    String? formatId,
+    String? audioFormatId,
+    int mp3Bitrate = 0,
+    String? client,
+  }) async {
+    final result = await _methods.invokeMethod<String>('youtubeDownload', {
+      'url': url,
+      'folder': settings.folder,
+      'mode': mode,
+      'height': height,
+      'formatId': formatId,
+      'audioFormatId': audioFormatId,
+      'mp3Bitrate': mp3Bitrate,
+      'client': client,
+    });
+    if (result == null || result.isEmpty) {
+      throw const PinvaultCoreException('No se pudo crear la descarga.');
+    }
+    return result;
+  }
+
+  Future<YouTubeVideoModel> tiktokPreview(String url) async {
+    final result = await _methods.invokeMethod<dynamic>('tiktokPreview', {
+      'url': url,
+    });
+    return YouTubeVideoModel.fromMap(_map(result));
+  }
+
+  Future<String> tiktokDownload({
+    required String url,
+    required String mode,
+    required SettingsModel settings,
+    int height = 0,
+    String? formatId,
+    String? audioFormatId,
+    int mp3Bitrate = 0,
+  }) async {
+    final result = await _methods.invokeMethod<String>('tiktokDownload', {
+      'url': url,
+      'folder': settings.folder,
+      'mode': mode,
+      'height': height,
+      'formatId': formatId,
+      'audioFormatId': audioFormatId,
+      'mp3Bitrate': mp3Bitrate,
+    });
+    if (result == null || result.isEmpty) {
+      throw const PinvaultCoreException('No se pudo crear la descarga.');
+    }
+    return result;
+  }
+
   Future<void> cancel(String jobId) async {
     await _methods.invokeMethod<bool>('cancel', {'jobId': jobId});
   }
@@ -77,6 +141,42 @@ class PinvaultCore {
     try {
       await _methods.invokeMethod<void>('initEngine');
     } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> updateEngine() async {
+    final result = await _methods.invokeMethod<dynamic>('updateEngine');
+    return _map(result);
+  }
+
+  Future<YouTubeSessionModel> youtubeSession() async {
+    final result = await _methods.invokeMethod<dynamic>('youtubeSession');
+    return YouTubeSessionModel.fromMap(_map(result));
+  }
+
+  /// Abre el navegador de login y devuelve el estado al cerrarse.
+  Future<YouTubeSessionModel> connectYouTube() async {
+    final result = await _methods.invokeMethod<dynamic>('connectYouTube');
+    return YouTubeSessionModel.fromMap(_map(result));
+  }
+
+  Future<YouTubeSessionModel> clearYouTubeSession() async {
+    final result = await _methods.invokeMethod<dynamic>('clearYouTubeSession');
+    return YouTubeSessionModel.fromMap(_map(result));
+  }
+
+  /// Obtiene pines relacionados para un pin dado (Pinterest)
+  Future<List<PreviewItemModel>> relatedPins(String pinId, {int limit = 20}) async {
+    final result = await _methods.invokeMethod<dynamic>('relatedPins', {
+      'pinId': pinId,
+      'limit': limit,
+    });
+    if (result is List) {
+      return result
+          .whereType<Map>()
+          .map((e) => PreviewItemModel.fromMap(Map<String, dynamic>.from(e)))
+          .toList(growable: false);
+    }
+    return const [];
   }
 
   Map<String, dynamic> _map(dynamic value) {

@@ -79,7 +79,7 @@ class DownloadsScreen extends StatelessWidget {
                 icon: Icons.download_for_offline_rounded,
                 title: 'Sin descargas todavía',
                 message:
-                    'Abre Pinterest, pega un pin o un tablero y toca Analizar. La cola aparecerá aquí.',
+                    'Abre Pinterest o YouTube, pega un enlace y toca Analizar. La cola aparecerá aquí.',
               ),
             ),
           const SizedBox(height: 8),
@@ -87,7 +87,7 @@ class DownloadsScreen extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Text(
-                'Los archivos quedan en Pictures/${app.settings.folder} y Movies/${app.settings.folder}.',
+                'Los archivos quedan en Pictures/${app.settings.folder}, Movies/${app.settings.folder} y Music/${app.settings.folder}.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall,
               ),
@@ -168,7 +168,7 @@ class _SummaryCard extends StatelessWidget {
                       Text(
                         active > 0
                             ? '$active ${active == 1 ? 'descarga activa' : 'descargas activas'}'
-                            : 'Cada pin listo para tu galería',
+                            : 'Cada descarga lista para tu galería',
                         style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 12,

@@ -42,6 +42,12 @@ class MainActivity : FlutterActivity() {
         bridge?.onSharedText(text)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        bridge?.onLoginActivityResult(requestCode, resultCode)
+    }
+
     fun consumeSharedText(): String? {
         val text = sharedText
         sharedText = null

@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../core/app_scope.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
+import 'tiktok_screen.dart';
+import 'youtube_screen.dart';
 
 class NetworksScreen extends StatelessWidget {
   const NetworksScreen({super.key});
@@ -24,11 +26,11 @@ class NetworksScreen extends StatelessWidget {
       name: 'TikTok',
       handle: 'Videos sin marca de agua',
       description:
-          'Descarga reels públicos con audio original usando yt-dlp y cookies opcionales.',
+          'Descarga videos sin marca de agua con audio original usando yt-dlp.',
       icon: Icons.music_note_rounded,
       gradient: PinGradients.networkTikTok,
-      ready: false,
-      features: ['Video HD', 'Audio', 'Perfil', 'Fotos'],
+      ready: true,
+      features: ['Video HD', 'Audio', 'Sin marca de agua', 'MP3'],
     ),
     _NetworkInfo(
       id: 'x',
@@ -46,11 +48,11 @@ class NetworksScreen extends StatelessWidget {
       name: 'YouTube',
       handle: 'Video y audio',
       description:
-          'Selecciona resolución y descarga video o solo el audio con FFmpeg.',
+          'Todas las resoluciones hasta 4K, Shorts y audio original o MP3 con FFmpeg.',
       icon: Icons.play_circle_fill_rounded,
       gradient: PinGradients.networkYoutube,
-      ready: false,
-      features: ['1080p', 'Audio MP3', 'Shorts', 'Listas'],
+      ready: true,
+      features: ['4K', 'Audio MP3', 'Shorts', 'Todas las calidades'],
     ),
   ];
 
@@ -66,7 +68,7 @@ class NetworksScreen extends StatelessWidget {
             padding: const EdgeInsets.only(right: 12),
             child: Center(
               child: NetworkBadge(
-                label: '1 activa',
+                label: '3 activas',
                 icon: Icons.bolt_rounded,
                 color: PinColors.mint,
                 compact: true,
@@ -89,7 +91,19 @@ class NetworksScreen extends StatelessWidget {
             _NetworkCard(
               info: network,
               onOpen: () {
-                if (network.ready) {
+                if (network.id == 'youtube') {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const YoutubeScreen(),
+                    ),
+                  );
+                } else if (network.id == 'tiktok') {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const TikTokScreen(),
+                    ),
+                  );
+                } else if (network.ready) {
                   app.setTab(0);
                 } else {
                   _showSoon(context, network);

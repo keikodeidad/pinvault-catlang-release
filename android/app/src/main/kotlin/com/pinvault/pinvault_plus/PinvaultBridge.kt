@@ -8,10 +8,15 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.NonNull
+import com.pinvault.pinvault_plus.core.CookieStore
 import com.pinvault.pinvault_plus.core.DownloadManager
 import com.pinvault.pinvault_plus.core.DownloadOptions
 import com.pinvault.pinvault_plus.core.PinterestApi
+import com.pinvault.pinvault_plus.core.TikTokApi
 import com.pinvault.pinvault_plus.core.VideoEngine
+import com.pinvault.pinvault_plus.core.YouTubeApi
+import com.pinvault.pinvault_plus.core.YouTubeDownloadOptions
+import com.pinvault.pinvault_plus.core.PinMedia
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
@@ -41,6 +46,7 @@ class PinvaultBridge(
     private val eventChannel = EventChannel(messenger, EVENT_CHANNEL)
     private var lastUri: Uri? = null
     private var lastMime: String = "image/*"
+    private var cookieResult: MethodChannel.Result? = null
 
     fun attach() {
         methodChannel.setMethodCallHandler(this)
@@ -55,6 +61,20 @@ class PinvaultBridge(
         when (call.method) {
             "preview" -> preview(call, result)
             "download" -> download(call, result)
+            "youtubePreview" -> youtubePreview(call, result)
+            "youtubeDownload" -> youtubeDownload(call, result)
+            "youtubeSession" -> result.success(
+                CookieStore.info(activity.applicationContext, "youtube"),
+            )
+            "connectYouTube" -> connectYouTube(result)
+            "clearYouTubeSession" -> {
+                CookieStore.clear(activity.applicationContext, "youtube")
+                val info = CookieStore.info(activity.applicationContext, "youtube")
+                eventBus.send(mapOf("type" to "youtubeSession", "session" to info))
+                result.success(info)
+            }
+            "tiktokPreview" -> tiktokPreview(call, result)
+            "tiktokDownload" -> tiktokDownload(call, result)
             "cancel" -> {
                 call.argument<String>("jobId")?.let { downloads.cancel(it) }
                 result.success(true)
@@ -75,6 +95,7 @@ class PinvaultBridge(
                     "ready" to VideoEngine.isReady,
                     "error" to VideoEngine.lastError,
                     "version" to VideoEngine.version(activity),
+                    "bundledVersion" to VideoEngine.BUNDLED_YTDLP_VERSION,
                 ),
             )
             "initEngine" -> {
@@ -88,6 +109,8 @@ class PinvaultBridge(
                     }
                 }
             }
+            "updateEngine" -> updateEngine(result)
+            "relatedPins" -> relatedPins(call, result)
             else -> result.notImplemented()
         }
     }
@@ -121,18 +144,196 @@ class PinvaultBridge(
             return
         }
         val options = DownloadOptions.fromMap(call.arguments as? Map<*, *>)
-        val startJob = {
+        withStoragePermission(result) {
             try {
-                val id = downloads.start(url, options)
-                result.success(id)
+                result.success(downloads.start(url, options))
             } catch (e: Throwable) {
                 result.error("download_failed", e.message ?: "No pude iniciar la descarga.", null)
             }
         }
+    }
+
+    private fun youtubePreview(call: MethodCall, result: MethodChannel.Result) {
+        val url = call.argument<String>("url")?.trim()
+        if (url.isNullOrBlank()) {
+            result.error("bad_url", "Pega un enlace de YouTube.", null)
+            return
+        }
+        mainScope.launch {
+            try {
+                val info = YouTubeApi.resolve(activity.applicationContext, url)
+                Log.i(
+                    "Pinvault",
+                    "youtube ${info.id} '${info.title}' video=${info.videoQualities.size} audio=${info.audioQualities.size}",
+                )
+                result.success(info.toMap())
+            } catch (e: Throwable) {
+                Log.w("Pinvault", "youtube preview failed: ${e.message}", e)
+                result.error(
+                    "youtube_failed",
+                    e.message ?: "No pude analizar ese video de YouTube.",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun connectYouTube(result: MethodChannel.Result) {
+        if (cookieResult != null) {
+            result.error("busy", "Ya hay una conexión de YouTube abierta.", null)
+            return
+        }
+        cookieResult = result
+        try {
+            activity.startActivityForResult(
+                Intent(activity, YouTubeLoginActivity::class.java),
+                YouTubeLoginActivity.REQUEST_CODE,
+            )
+        } catch (e: Throwable) {
+            cookieResult = null
+            result.error("login_failed", e.message ?: "No pude abrir el navegador.", null)
+        }
+    }
+
+    /**
+     * La actividad de login escribe las cookies en CookieStore; aquí sólo
+     * devolvemos el estado a Flutter y avisamos por el EventChannel.
+     */
+    fun onLoginActivityResult(requestCode: Int, resultCode: Int) {
+        if (requestCode != YouTubeLoginActivity.REQUEST_CODE) return
+        val pending = cookieResult ?: return
+        cookieResult = null
+        val info = CookieStore.info(activity.applicationContext, "youtube")
+        eventBus.send(mapOf("type" to "youtubeSession", "session" to info))
+        pending.success(info)
+    }
+
+    private fun youtubeDownload(call: MethodCall, result: MethodChannel.Result) {
+        val url = call.argument<String>("url")?.trim()
+        if (url.isNullOrBlank()) {
+            result.error("bad_url", "Pega un enlace de YouTube.", null)
+            return
+        }
+        val options = YouTubeDownloadOptions.fromMap(call.arguments as? Map<*, *>)
+        withStoragePermission(result) {
+            try {
+                result.success(downloads.startYouTube(url, options))
+            } catch (e: Throwable) {
+                result.error("download_failed", e.message ?: "No pude iniciar la descarga.", null)
+            }
+        }
+    }
+
+    private fun tiktokPreview(call: MethodCall, result: MethodChannel.Result) {
+        val url = call.argument<String>("url")?.trim()
+        if (url.isNullOrBlank()) {
+            result.error("bad_url", "Pega un enlace de TikTok.", null)
+            return
+        }
+        mainScope.launch {
+            try {
+                val info = TikTokApi.resolve(activity.applicationContext, url)
+                Log.i(
+                    "Pinvault",
+                    "tiktok ${info.id} '${info.title}' video=${info.videoQualities.size} audio=${info.audioQualities.size}",
+                )
+                result.success(info.toMap())
+            } catch (e: Throwable) {
+                Log.w("Pinvault", "tiktok preview failed: ${e.message}", e)
+                result.error(
+                    "tiktok_failed",
+                    e.message ?: "No pude analizar ese video de TikTok.",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun tiktokDownload(call: MethodCall, result: MethodChannel.Result) {
+        val url = call.argument<String>("url")?.trim()
+        if (url.isNullOrBlank()) {
+            result.error("bad_url", "Pega un enlace de TikTok.", null)
+            return
+        }
+        val options = YouTubeDownloadOptions.fromMap(call.arguments as? Map<*, *>)
+        withStoragePermission(result) {
+            try {
+                result.success(downloads.startTikTok(url, options))
+            } catch (e: Throwable) {
+                result.error("download_failed", e.message ?: "No pude iniciar la descarga.", null)
+            }
+        }
+    }
+
+    private fun updateEngine(result: MethodChannel.Result) {
+        mainScope.launch {
+            try {
+                val version = VideoEngine.update(activity.applicationContext) { status ->
+                    eventBus.send(
+                        mapOf(
+                            "type" to "engine",
+                            "state" to "updating",
+                            "message" to status,
+                        ),
+                    )
+                }
+                eventBus.send(
+                    mapOf(
+                        "type" to "engine",
+                        "state" to "ready",
+                        "message" to null,
+                    ),
+                )
+                result.success(mapOf("version" to version))
+            } catch (e: Throwable) {
+                Log.w("Pinvault", "engine update failed: ${e.message}", e)
+                eventBus.send(
+                    mapOf(
+                        "type" to "engine",
+                        "state" to "idle",
+                        "message" to (e.message ?: "No pude actualizar yt-dlp."),
+                    ),
+                )
+                result.error(
+                    "update_failed",
+                    e.message ?: "No pude actualizar yt-dlp.",
+                    null,
+                )
+            }
+        }
+    }
+
+    private fun relatedPins(call: MethodCall, result: MethodChannel.Result) {
+        val pinId = call.argument<String>("pinId")?.trim()
+        val limit = (call.argument<Number>("limit")?.toInt() ?: 20).coerceIn(1, 100)
+        if (pinId.isNullOrBlank()) {
+            result.error("bad_pin", "ID de pin requerido.", null)
+            return
+        }
+        mainScope.launch {
+            try {
+                val pins = api.relatedPins(pinId, maxItems = limit)
+                val items = pins.mapNotNull { pin ->
+                    runCatching { api.toPinMedia(pin, "orig") }.getOrNull()
+                        ?.takeIf { it.files.isNotEmpty() }
+                        ?.toPreviewMap()
+                }
+                result.success(items)
+            } catch (e: Throwable) {
+                Log.w("Pinvault", "relatedPins failed: ${e.message}", e)
+                result.error("related_failed", e.message ?: "No pude obtener pines relacionados.", null)
+            }
+        }
+    }
+
+    private fun withStoragePermission(
+        result: MethodChannel.Result,
+        action: () -> Unit,
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             activity.ensureStoragePermission { granted ->
                 if (granted) {
-                    startJob()
+                    action()
                 } else {
                     result.error(
                         "permission",
@@ -142,15 +343,17 @@ class PinvaultBridge(
                 }
             }
         } else {
-            startJob()
+            action()
         }
     }
 
     private fun openGallery(): Boolean {
         return try {
-            val uri = lastUri ?: MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val last = downloads.lastMedia()
+            val uri = last?.first ?: lastUri ?: MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val mime = last?.second ?: lastMime
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, lastMime)
+                setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             activity.startActivity(intent)

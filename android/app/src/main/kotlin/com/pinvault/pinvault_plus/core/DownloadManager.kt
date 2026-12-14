@@ -1,6 +1,7 @@
 package com.pinvault.pinvault_plus.core
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,20 +46,96 @@ class DownloadManager(
         .followRedirects(true)
         .build()
 
+    @Volatile
+    private var lastSavedUri: Uri? = null
+
+    @Volatile
+    private var lastSavedMime: String = "image/*"
+
     private companion object {
         const val TAG = "PinvaultDl"
     }
 
     fun start(url: String, options: DownloadOptions): String {
         val id = "job_" + UUID.randomUUID().toString().take(8)
-        val runtime = JobRuntime(id, url, options)
+        // Extraer IDs seleccionados de la URL (formato: ?selected=id1,id2,id3)
+        val selectedIds = parseSelectedIds(url)
+        val cleanUrl = stripSelectedParam(url)
+        val runtime = JobRuntime(id, cleanUrl, options, selectedPinIds = selectedIds)
         jobs[id] = runtime
-        Log.i(TAG, "start $id url=$url max=${options.maxItems} videos=${options.includeVideos}")
+        Log.i(TAG, "start $id url=$cleanUrl max=${options.maxItems} videos=${options.includeVideos} selected=${selectedIds.size}")
         emitJob(runtime, force = true)
         runtime.job = scope.launch {
             runJob(runtime)
         }
         return id
+    }
+
+    private fun parseSelectedIds(url: String): Set<String> {
+        try {
+            val uri = android.net.Uri.parse(url)
+            val selected = uri.getQueryParameter("selected")
+            if (selected != null && selected.isNotBlank()) {
+                return selected.split(',').filter { it.isNotBlank() }.toSet()
+            }
+        } catch (_: Throwable) {}
+        return emptySet()
+    }
+
+    private fun stripSelectedParam(url: String): String {
+        try {
+            val uri = android.net.Uri.parse(url)
+            if (uri.getQueryParameter("selected") != null) {
+                val builder = uri.buildUpon()
+                builder.clearQuery()
+                uri.queryParameterNames.forEach { name ->
+                    if (name != "selected") {
+                        uri.getQueryParameter(name)?.let { builder.appendQueryParameter(name, it) }
+                    }
+                }
+                return builder.build().toString()
+            }
+        } catch (_: Throwable) {}
+        return url
+    }
+
+    fun startYouTube(url: String, options: YouTubeDownloadOptions): String {
+        val id = "job_" + UUID.randomUUID().toString().take(8)
+        val runtime = JobRuntime(
+            id = id,
+            url = url,
+            options = DownloadOptions(folder = options.folder),
+            network = "youtube",
+        )
+        jobs[id] = runtime
+        Log.i(TAG, "start youtube $id mode=${options.mode} height=${options.height}")
+        emitJob(runtime, force = true)
+        runtime.job = scope.launch {
+            runYouTubeJob(runtime, options)
+        }
+        return id
+    }
+
+    fun startTikTok(url: String, options: YouTubeDownloadOptions): String {
+        val id = "job_" + UUID.randomUUID().toString().take(8)
+        val runtime = JobRuntime(
+            id = id,
+            url = url,
+            options = DownloadOptions(folder = options.folder),
+            network = "tiktok",
+        )
+        jobs[id] = runtime
+        Log.i(TAG, "start tiktok $id mode=${options.mode} height=${options.height}")
+        emitJob(runtime, force = true)
+        runtime.job = scope.launch {
+            runYouTubeJob(runtime, options) // TikTok usa la misma lógica que YouTube (yt-dlp)
+        }
+        return id
+    }
+
+    fun lastMedia(): Pair<Uri, String>? {
+        val uri = lastSavedUri ?: return null
+        return uri to lastSavedMime
     }
 
     fun cancel(jobId: String) {
@@ -161,9 +238,241 @@ class DownloadManager(
         }
     }
 
+    private suspend fun runYouTubeJob(
+        runtime: JobRuntime,
+        options: YouTubeDownloadOptions,
+    ) {
+        try {
+            update(runtime) {
+                status = "resolving"
+                title = "Analizando YouTube…"
+                current = null
+                currentProgress = 0f
+            }
+            val video = YouTubeApi.resolve(context, runtime.url) { status ->
+                update(runtime) { current = status }
+            }
+            if (video.isLive) {
+                throw PinvaultException(
+                    "Los directos y estrenos no se pueden descargar. Espera a que termine el video.",
+                )
+            }
+            if (!options.isAudio && video.videoQualities.isEmpty()) {
+                throw PinvaultException("YouTube no publicó formatos de video para este enlace.")
+            }
+            if (options.isAudio && video.audioQualities.isEmpty() && options.mp3Bitrate <= 0) {
+                throw PinvaultException("YouTube no publicó pistas de audio para este enlace.")
+            }
+
+            update(runtime) {
+                kind = options.mode
+                title = video.title
+                total = 1
+                status = "downloading"
+                folder = options.folder
+                current = if (options.isAudio) "Preparando audio…" else "Preparando video…"
+            }
+
+            val processId = UUID.randomUUID().toString().take(8)
+            runtime.activeVideoIds.add(processId)
+            val workDir = File(cacheDir(), "pinvault_youtube")
+            val cookiesFile = YouTubeApi.activeCookies(context, "youtube")
+
+            // Mismo orden que la vista previa: el primer intento reutiliza el
+            // cliente que resolvió la preview (así los format_id coinciden).
+            val attempts = linkedSetOf<String?>().apply {
+                when {
+                    options.client == null -> Unit
+                    options.client == "default" -> add(null)
+                    else -> add(options.client)
+                }
+                addAll(YouTubeApi.clientAttempts(cookiesFile != null))
+            }.toList()
+
+            var file: File? = null
+            var lastError: Throwable? = null
+            var attempt = 0
+            downloadLoop@ for (client in attempts) {
+                if (runtime.cancelled) break
+                val label = client ?: "predeterminado"
+                // Si el cliente de respaldo no tiene el format_id exacto,
+                // reintentamos con la altura/mejor pista disponible.
+                val formatIds = if (options.isAudio) {
+                    listOf(options.audioFormatId, null)
+                } else {
+                    listOf(options.formatId, null)
+                }.distinct()
+                for (formatId in formatIds) {
+                    if (runtime.cancelled) break@downloadLoop
+                    attempt++
+                    try {
+                        update(runtime) {
+                            current = if (formatId == null && options.formatId != null) {
+                                "Ajustando calidad con cliente $label…"
+                            } else {
+                                "Descargando con cliente $label…"
+                            }
+                        }
+                        file = VideoEngine.downloadYouTube(
+                            context = context,
+                            url = video.sourceUrl,
+                            workDir = workDir,
+                            baseName = "${runtime.id}_${processId}_$attempt",
+                            mode = options.mode,
+                            height = options.height,
+                            formatId = if (options.isAudio) options.formatId else formatId,
+                            audioFormatId = if (options.isAudio) formatId else options.audioFormatId,
+                            mp3Bitrate = options.mp3Bitrate,
+                            processId = processId,
+                            onProgress = { pct, line ->
+                                update(runtime) {
+                                    if (pct >= 0) {
+                                        currentProgress = (pct / 100f).coerceIn(0f, 1f)
+                                    } else if (line.isNotBlank() && !line.startsWith("[")) {
+                                        current = line.take(90)
+                                    }
+                                }
+                            },
+                            onStatus = { status ->
+                                update(runtime) { current = status }
+                            },
+                            youtubeClient = client,
+                            cookiesFile = cookiesFile,
+                        )
+                        lastError = null
+                        break@downloadLoop
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastError = e
+                        val message = e.message ?: e.toString()
+                        Log.w(TAG, "client $label format=$formatId failed: $message")
+                        val formatMissing =
+                            "requested format is not available" in message.lowercase()
+                        if (formatMissing && formatId != null) {
+                            // Probar la siguiente opción (calidad automática).
+                            continue
+                        }
+                        if (YouTubeApi.isFatal(message) || !YouTubeApi.isRetryable(message)) {
+                            throw e
+                        }
+                    }
+                }
+            }
+
+            if (runtime.cancelled) return
+            val downloaded = file ?: throw (
+                lastError ?: PinvaultException("Ningún cliente de YouTube pudo descargar el video.")
+                )
+
+            val ext = downloaded.extension.lowercase().ifBlank {
+                if (options.isAudio) "m4a" else "mp4"
+            }
+            val isAudio = options.isAudio
+            val mime = MediaStoreSaver.mimeFor(ext, isVideo = !isAudio, isAudio = isAudio)
+            val saved = saver.save(
+                source = downloaded,
+                fileName = youtubeFileName(video, options, ext),
+                mime = mime,
+                isVideo = !isAudio,
+                folder = options.folder,
+                subfolder = null,
+                isAudio = isAudio,
+            )
+            downloaded.delete()
+            lastSavedUri = saved.uri
+            lastSavedMime = saved.mime
+
+            runtime.completed.incrementAndGet()
+            runtime.bytes.addAndGet(saved.bytes.coerceAtLeast(0))
+            runtime.addItem(
+                mapOf(
+                    "id" to video.id,
+                    "title" to video.title.take(80),
+                    "type" to if (isAudio) "audio" else "video",
+                    "file" to saved.displayPath.substringAfterLast('/'),
+                    "path" to saved.displayPath,
+                    "uri" to saved.uri.toString(),
+                    "status" to "ok",
+                ),
+            )
+            update(runtime, force = true) {
+                status = "completed"
+                current = null
+                currentProgress = 1f
+                finishedAt = System.currentTimeMillis()
+            }
+            val destination = if (isAudio) "Music" else "Movies"
+            emit(
+                mapOf(
+                    "type" to "toast",
+                    "message" to "${if (isAudio) "Audio" else "Video"} guardado en $destination/${options.folder}",
+                ),
+            )
+        } catch (e: CancellationException) {
+            runtime.cancelled = true
+            cleanupYouTubeWork(runtime.id)
+            update(runtime, force = true) {
+                status = "cancelled"
+                current = null
+                finishedAt = System.currentTimeMillis()
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "youtube job failed: ${e.message}", e)
+            cleanupYouTubeWork(runtime.id)
+            update(runtime, force = true) {
+                status = "failed"
+                error = YouTubeApi.friendlyMessage(e.message)
+                current = null
+                finishedAt = System.currentTimeMillis()
+            }
+        }
+    }
+
+    private fun cleanupYouTubeWork(prefix: String) {
+        val dir = File(cacheDir(), "pinvault_youtube")
+        dir.listFiles { file ->
+            file.name.startsWith("${prefix}_") || file.name.startsWith("$prefix.")
+        }?.forEach { file ->
+            runCatching { file.delete() }
+        }
+    }
+
+    private fun youtubeFileName(
+        video: YouTubeVideoInfo,
+        options: YouTubeDownloadOptions,
+        extension: String,
+    ): String {
+        val slug = video.title
+            .replace(Regex("""[^\p{L}\p{N}]+"""), "_")
+            .trim('_')
+            .take(56)
+            .ifBlank { "youtube" }
+        val id = video.id
+            .filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+            .take(11)
+            .ifBlank { "video" }
+        val suffix = when {
+            options.isAudio && options.mp3Bitrate > 0 -> "_${options.mp3Bitrate}kbps"
+            options.isAudio -> "_audio"
+            options.height > 0 -> "_${options.height}p"
+            else -> "_best"
+        }
+        return "${slug}_$id$suffix.$extension"
+    }
+
     private suspend fun buildTasks(runtime: JobRuntime, resolved: ResolvedTarget): List<DownloadTask> {
         val tasks = mutableListOf<DownloadTask>()
-        for (pin in resolved.items) {
+        
+        // Filtrar por pines seleccionados si se especificaron
+        val selectedIds = runtime.selectedPinIds
+        val filteredItems = if (selectedIds.isNotEmpty()) {
+            resolved.items.filter { pin -> selectedIds.contains(pin.id) }
+        } else {
+            resolved.items
+        }
+        
+        for (pin in filteredItems) {
             var files = pin.files
             if (files.isEmpty() && !pin.id.isNullOrBlank()) {
                 val detailed = runCatching { api.pin(pin.id) }.getOrNull()
@@ -242,6 +551,8 @@ class DownloadManager(
                 temp.delete()
             }
 
+            lastSavedUri = saved.uri
+            lastSavedMime = saved.mime
             runtime.completed.incrementAndGet()
             runtime.bytes.addAndGet(saved.bytes.coerceAtLeast(0))
             Log.i(TAG, "saved ${saved.displayPath} (${saved.bytes} bytes)")
@@ -426,7 +737,7 @@ class DownloadManager(
         mapOf(
             "id" to runtime.id,
             "url" to runtime.url,
-            "network" to "pinterest",
+            "network" to runtime.network,
             "kind" to runtime.kind,
             "title" to runtime.title,
             "status" to runtime.status,
@@ -462,6 +773,8 @@ class DownloadManager(
         val id: String,
         val url: String,
         val options: DownloadOptions,
+        val network: String = "pinterest",
+        val selectedPinIds: Set<String> = emptySet(),
     ) {
         var job: Job? = null
         var status: String = "queued"
