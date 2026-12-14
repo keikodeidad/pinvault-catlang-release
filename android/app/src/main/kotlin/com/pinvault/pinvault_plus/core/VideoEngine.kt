@@ -39,26 +39,59 @@ object VideoEngine {
         initMutex.withLock {
             if (initialized) return
             withContext(Dispatchers.IO) {
+                val app = context.applicationContext
                 onStatus("Preparando el motor de video (solo la primera vez)…")
-                try {
-                    YoutubeDL.getInstance().init(context.applicationContext)
-                    initialized = true
-                } catch (e: Throwable) {
-                    lastError = e.message ?: "No pude iniciar yt-dlp"
-                    throw PinvaultException("No pude iniciar yt-dlp: ${e.message}")
+                if (!initOnce(app)) {
+                    // Extracción a medias o motor corrupto: borramos la carpeta
+                    // y reintentamos una vez.
+                    onStatus("Reparando el motor de video…")
+                    runCatching { engineDir(app).deleteRecursively() }
+                    if (!initOnce(app)) {
+                        throw PinvaultException(
+                            "No pude iniciar yt-dlp: ${lastError ?: "error desconocido"}",
+                        )
+                    }
                 }
                 try {
-                    FFmpeg.getInstance().init(context.applicationContext)
+                    FFmpeg.getInstance().init(app)
                     ffmpegReady = true
                 } catch (e: Throwable) {
+                    android.util.Log.e("VideoEngine", "FFmpeg init failed", e)
                     // yt-dlp puede descargar HLS sin FFmpeg, pero el MP4 puede
                     // quedar en formato TS. Lo dejamos intentar igualmente.
                     ffmpegReady = false
-                    lastError = "FFmpeg no disponible: ${e.message}"
+                    lastError = "FFmpeg no disponible: ${describe(e)}"
                 }
             }
         }
     }
+
+    private fun initOnce(app: Context): Boolean {
+        return try {
+            YoutubeDL.getInstance().init(app)
+            initialized = true
+            true
+        } catch (e: Throwable) {
+            android.util.Log.e("VideoEngine", "YoutubeDL init failed", e)
+            lastError = describe(e)
+            false
+        }
+    }
+
+    private fun engineDir(context: Context): File =
+        File(context.noBackupFilesDir, "youtubedl-android")
+
+    private fun describe(e: Throwable): String {
+        val causeMsg = e.cause?.message?.takeIf { it.isNotBlank() }
+        val msg = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+        return if (causeMsg != null && causeMsg != msg) "$msg (cause: $causeMsg)" else msg
+    }
+
+    /** Versión de yt-dlp empaquetada/actualizada, para mostrarla en Ajustes. */
+    fun version(context: Context): String? =
+        runCatching { YoutubeDL.getInstance().version(context.applicationContext) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
 
     /**
      * Descarga una URL (normalmente .m3u8) y devuelve el archivo resultante.

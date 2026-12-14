@@ -191,8 +191,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: Icons.bolt_rounded,
                   title: 'Estado del motor',
                   subtitle: app.engineState == 'ready'
-                      ? 'Inicializado y listo'
-                      : 'Se inicializa al descargar el primer video',
+                      ? (app.engineVersion != null
+                          ? 'yt-dlp ${app.engineVersion} · listo'
+                          : 'Inicializado y listo')
+                      : (app.engineMessage ??
+                          'Se inicializa al descargar el primer video'),
                   trailing: NetworkBadge(
                     label: app.engineState == 'ready' ? 'Listo' : 'En espera',
                     icon: app.engineState == 'ready'
@@ -208,15 +211,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _SettingRow(
                   icon: Icons.phone_android_rounded,
                   title: 'Comprobar motor',
-                  subtitle: 'Consulta si yt-dlp ya está instalado',
+                  subtitle: 'Inicia yt-dlp y muestra su estado real',
                   onTap: () async {
-                    await app.refreshEngineStatus();
+                    await app.initEngine();
                     if (!context.mounted) return;
                     showPinSnack(
                       context,
                       app.engineState == 'ready'
                           ? 'El motor ya está listo.'
-                          : 'El motor se prepara en la primera descarga de video.',
+                          : (app.engineMessage ??
+                              'El motor se prepara en la primera descarga de video.'),
+                      error: app.engineState != 'ready',
                     );
                   },
                   trailing: const Icon(Icons.refresh_rounded, size: 18),

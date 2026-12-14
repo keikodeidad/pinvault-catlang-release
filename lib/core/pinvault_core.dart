@@ -73,6 +73,12 @@ class PinvaultCore {
     return _map(result);
   }
 
+  Future<void> initEngine() async {
+    try {
+      await _methods.invokeMethod<void>('initEngine');
+    } catch (_) {}
+  }
+
   Map<String, dynamic> _map(dynamic value) {
     if (value is Map) {
       return Map<String, dynamic>.from(

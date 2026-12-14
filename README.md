@@ -28,11 +28,18 @@ motor nativo en Kotlin y cola de descargas con yt-dlp para video HLS.
 ```bash
 flutter pub get
 flutter build apk --debug
+flutter build apk --release --target-platform android-arm64
 flutter install            # o adb install build/app/outputs/flutter-apk/app-debug.apk
 ```
 
 La primera descarga de video tarda más: yt-dlp/FFmpeg se extraen de los `.so` empaquetados
 (`useLegacyPackaging = true`).
+
+> **No actives R8/minificado en release.** R8 renombra clases de Apache Commons Compress
+> (que youtubedl-android usa para descomprimir Python) y el motor falla al iniciar con
+> errores como `class b2 is not a concrete class` o `yt-dlp: ec`. Release compila con
+> `isMinifyEnabled = false`; si algún día lo reactivas, usa `android/app/proguard-rules.pro`.
+
 
 ## Estructura
 

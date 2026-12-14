@@ -20,6 +20,7 @@ class AppState extends ChangeNotifier {
   String? notice;
   String engineState = 'idle';
   String? engineMessage;
+  String? engineVersion;
   int tabIndex = 0;
 
   StreamSubscription<Map<String, dynamic>>? _subscription;
@@ -34,6 +35,8 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       settings = SettingsModel.defaults;
     }
+    // Inicializar el motor yt-dlp en segundo plano al arrancar la app
+    unawaited(core.initEngine().then((_) => refreshEngineStatus()));
     try {
       final shared = await core.consumeSharedText();
       if (shared != null && shared.trim().isNotEmpty) {
@@ -125,10 +128,20 @@ class AppState extends ChangeNotifier {
       final status = await core.engineStatus();
       engineState = status['ready'] == true ? 'ready' : 'idle';
       engineMessage = status['error'] as String?;
+      engineVersion = status['version'] as String?;
       notifyListeners();
     } catch (_) {
       // El motor se inicia al primer video.
     }
+  }
+
+  Future<void> initEngine() async {
+    try {
+      await core.initEngine();
+    } catch (_) {
+      // El detalle queda en engineMessage vía engineStatus.
+    }
+    await refreshEngineStatus();
   }
 
   Future<bool> openGallery() async {

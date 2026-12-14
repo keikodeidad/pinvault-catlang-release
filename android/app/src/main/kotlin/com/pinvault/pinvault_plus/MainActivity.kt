@@ -5,8 +5,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import com.pinvault.pinvault_plus.core.VideoEngine
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : FlutterActivity() {
 
@@ -22,6 +26,12 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         bridge = PinvaultBridge(this, flutterEngine.dartExecutor.binaryMessenger).also { it.attach() }
+        // Inicializar el motor yt-dlp en segundo plano al arrancar la app
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                VideoEngine.ensureInitialized(applicationContext)
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

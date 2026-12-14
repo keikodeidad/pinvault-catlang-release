@@ -74,8 +74,20 @@ class PinvaultBridge(
                 mapOf(
                     "ready" to VideoEngine.isReady,
                     "error" to VideoEngine.lastError,
+                    "version" to VideoEngine.version(activity),
                 ),
             )
+            "initEngine" -> {
+                mainScope.launch {
+                    try {
+                        VideoEngine.ensureInitialized(activity.applicationContext)
+                        result.success(true)
+                    } catch (e: Throwable) {
+                        val msg = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+                        result.error("init_failed", msg, null)
+                    }
+                }
+            }
             else -> result.notImplemented()
         }
     }

@@ -25,12 +25,19 @@ android {
         release {
             // Se firma con debug por ahora para poder instalar el MVP.
             signingConfig = signingConfigs.getByName("debug")
-            // Los binarios de Python/FFmpeg pesan mucho: en release solo
-            // empaquetamos arm64 (todos los móviles actuales). El debug
-            // conserva x86_64 para poder probar en el emulador.
-            ndk {
-                abiFilters += listOf("arm64-v8a")
-            }
+            // R8 rompía Apache Commons Compress (que youtubedl-android usa para
+            // descomprimir Python): "class b2 is not a concrete class" al iniciar
+            // el motor. Como los binarios nativos dominan el tamaño, desactivamos
+            // el minificado para que release se comporte igual que debug.
+            isMinifyEnabled = false
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // El tamaño lo dominan los binarios de Python/FFmpeg (una copia por
+            // ABI). Para un APK solo-arm64 usar:
+            //   flutter build apk --release --target-platform android-arm64
         }
     }
 
