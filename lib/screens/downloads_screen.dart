@@ -79,7 +79,7 @@ class DownloadsScreen extends StatelessWidget {
                 icon: Icons.download_for_offline_rounded,
                 title: 'Sin descargas todavía',
                 message:
-                    'Abre Pinterest o YouTube, pega un enlace y toca Analizar. La cola aparecerá aquí.',
+                    'Abre Pinterest, YouTube o TikTok, pega un enlace y toca Analizar. La cola aparecerá aquí.',
               ),
             ),
           const SizedBox(height: 8),

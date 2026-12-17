@@ -17,6 +17,7 @@ import com.pinvault.pinvault_plus.core.VideoEngine
 import com.pinvault.pinvault_plus.core.YouTubeApi
 import com.pinvault.pinvault_plus.core.YouTubeDownloadOptions
 import com.pinvault.pinvault_plus.core.PinMedia
+import com.pinvault.pinvault_plus.core.PinvaultException
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
@@ -61,6 +62,7 @@ class PinvaultBridge(
         when (call.method) {
             "preview" -> preview(call, result)
             "download" -> download(call, result)
+            "downloadSelection" -> downloadSelection(call, result)
             "youtubePreview" -> youtubePreview(call, result)
             "youtubeDownload" -> youtubeDownload(call, result)
             "youtubeSession" -> result.success(
@@ -111,6 +113,7 @@ class PinvaultBridge(
             }
             "updateEngine" -> updateEngine(result)
             "relatedPins" -> relatedPins(call, result)
+            "pinPreview" -> pinPreview(call, result)
             else -> result.notImplemented()
         }
     }
@@ -144,9 +147,33 @@ class PinvaultBridge(
             return
         }
         val options = DownloadOptions.fromMap(call.arguments as? Map<*, *>)
+        val selectedIds = call.argument<List<*>>("pinIds")
+            ?.mapNotNull { it?.toString()?.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
         withStoragePermission(result) {
             try {
-                result.success(downloads.start(url, options))
+                result.success(downloads.start(url, options, selectedIds))
+            } catch (e: Throwable) {
+                result.error("download_failed", e.message ?: "No pude iniciar la descarga.", null)
+            }
+        }
+    }
+
+    private fun downloadSelection(call: MethodCall, result: MethodChannel.Result) {
+        val pinIds = call.argument<List<*>>("pinIds")
+            ?.mapNotNull { it?.toString()?.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        if (pinIds.isEmpty()) {
+            result.error("empty_selection", "Selecciona al menos un pin para descargar.", null)
+            return
+        }
+        val options = DownloadOptions.fromMap(call.arguments as? Map<*, *>)
+        val title = call.argument<String>("title")?.trim()?.takeIf { it.isNotEmpty() }
+        withStoragePermission(result) {
+            try {
+                result.success(downloads.startSelection(pinIds, options, title))
             } catch (e: Throwable) {
                 result.error("download_failed", e.message ?: "No pude iniciar la descarga.", null)
             }
@@ -313,15 +340,54 @@ class PinvaultBridge(
         mainScope.launch {
             try {
                 val pins = api.relatedPins(pinId, maxItems = limit)
-                val items = pins.mapNotNull { pin ->
-                    runCatching { api.toPinMedia(pin, "orig") }.getOrNull()
-                        ?.takeIf { it.files.isNotEmpty() }
-                        ?.toPreviewMap()
-                }
+                val items = pins
+                    .filter { (it.optString("id").ifBlank { it.optString("entityId") }) != pinId }
+                    .mapNotNull { pin ->
+                        val direct = runCatching { api.toPinMedia(pin, "orig") }.getOrNull()
+                            ?.takeIf { it.files.isNotEmpty() }
+                        val media = direct ?: run {
+                            val id = pin.optString("id").ifBlank { pin.optString("entityId") }
+                            if (id.isBlank()) return@run null
+                            runCatching { api.toPinMedia(api.pin(id), "orig") }
+                                .getOrNull()
+                                ?.takeIf { it.files.isNotEmpty() }
+                        }
+                        media?.toPreviewMap()
+                    }
+                    .take(limit)
                 result.success(items)
             } catch (e: Throwable) {
                 Log.w("Pinvault", "relatedPins failed: ${e.message}", e)
                 result.error("related_failed", e.message ?: "No pude obtener pines relacionados.", null)
+            }
+        }
+    }
+
+    private fun pinPreview(call: MethodCall, result: MethodChannel.Result) {
+        val pinId = call.argument<String>("pinId")?.trim()
+        if (pinId.isNullOrBlank()) {
+            result.error("bad_pin", "ID de pin requerido.", null)
+            return
+        }
+        mainScope.launch {
+            try {
+                val media = runCatching {
+                    api.cachedPin(pinId)?.let { api.toPinMedia(it, "orig") }
+                }.getOrNull()?.takeIf { it.files.isNotEmpty() }
+                    ?: runCatching { api.toPinMedia(api.pin(pinId), "orig") }.getOrNull()
+                        ?.takeIf { it.files.isNotEmpty() }
+                    ?: runCatching {
+                        api.resolve(
+                            "https://www.pinterest.com/pin/$pinId/",
+                            previewLimit = 1,
+                            imageQuality = "orig",
+                        ).items.firstOrNull()
+                    }.getOrNull()
+                    ?: throw PinvaultException("No pude abrir ese pin relacionado.")
+                result.success(api.pinTarget(media).toMap())
+            } catch (e: Throwable) {
+                Log.w("Pinvault", "pinPreview failed: ${e.message}", e)
+                result.error("pin_failed", e.message ?: "No pude abrir ese pin relacionado.", null)
             }
         }
     }

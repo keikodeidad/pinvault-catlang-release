@@ -53,7 +53,8 @@ class _TikTokScreenState extends State<TikTokScreen> {
       setState(() => error = 'Pega un enlace de TikTok primero.');
       return;
     }
-    if (detectNetwork(url) != 'tiktok') {
+    if (detectNetwork(url) != 'tiktok' &&
+        !RegExp(r'^\d{15,25}$').hasMatch(url)) {
       setState(() => error = 'Ese enlace no es de TikTok.');
       return;
     }
@@ -724,7 +725,7 @@ class _ErrorCard extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'TikTok está bloqueando esta conexión. Puedes reintentar con un cliente diferente.',
+                    'TikTok está bloqueando esta conexión. Puedes reintentar en unos minutos.',
                     style: theme.textTheme.bodySmall,
                   ),
                 ),
@@ -734,7 +735,7 @@ class _ErrorCard extends StatelessWidget {
             OutlinedButton.icon(
               onPressed: onRetry,
               icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Reintentar con otro cliente'),
+              label: const Text('Reintentar'),
             ),
           ],
         ],

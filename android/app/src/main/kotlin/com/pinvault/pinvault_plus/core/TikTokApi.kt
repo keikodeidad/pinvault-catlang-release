@@ -17,7 +17,8 @@ import kotlin.math.roundToInt
  */
 object TikTokApi {
 
-    private val videoIdPattern = Regex("""^[\d]{15,25}$""")
+    private val videoIdPattern = Regex("""^\d{15,25}$""")
+    private val videoPathPattern = Regex("""/(?:video|v|photo)/(\d{10,25})""")
     private val allowedHosts = setOf(
         "tiktok.com",
         "www.tiktok.com",
@@ -54,14 +55,14 @@ object TikTokApi {
 
     /**
      * Normaliza enlaces de TikTok a formato canónico.
-     * Acepta: video normal, vm.tiktok.com, vt.tiktok.com, id numérico.
+     * Acepta: video normal, vm.tiktok.com, vt.tiktok.com, www.tiktok.com/t/..., ID numérico.
      */
     fun normalize(input: String): String {
         val raw = input.trim()
         if (raw.isEmpty()) {
             throw PinvaultException("Pega un enlace de TikTok.")
         }
-        
+
         // ID numérico directo
         if (videoIdPattern.matches(raw)) {
             return "https://www.tiktok.com/@user/video/$raw"
@@ -70,36 +71,46 @@ object TikTokApi {
         val extracted = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
             .find(raw)
             ?.value
+            ?.trimEnd('.', ',', ';', ')', ']')
             ?: raw
         val candidate = if (extracted.startsWith("http", ignoreCase = true)) {
             extracted
         } else {
-            "https://$extracted"
+            "https://${extracted.trimStart('/')}"
         }
-        
-        val uri = java.net.URI(candidate)
+
+        val uri = try {
+            java.net.URI(candidate)
+        } catch (_: Throwable) {
+            throw PinvaultException("No reconozco ese enlace de TikTok.")
+        }
         val host = uri.host?.lowercase()?.trimEnd('.')
             ?: throw PinvaultException("No reconozco ese enlace de TikTok.")
         if (host !in allowedHosts) {
             throw PinvaultException("Ese enlace no es de TikTok.")
         }
 
-        // Extraer video ID de varias rutas posibles
-        val path = uri.path.orEmpty()
-        val videoId = when {
-            path.contains("/video/") -> path.substringAfter("/video/").substringBefore("/").substringBefore("?")
-            path.contains("/v/") -> path.substringAfter("/v/").substringBefore("/").substringBefore("?")
-            host.startsWith("vm.") || host.startsWith("vt.") -> {
-                // vm.tiktok.com/xxx o vt.tiktok.com/xxx - son URLs cortas, yt-dlp las resuelve
-                return candidate
-            }
-            else -> null
+        // Enlaces cortos: yt-dlp sigue la redirección por su cuenta.
+        if (host == "vm.tiktok.com" || host == "vt.tiktok.com" ||
+            host == "tiktokv.com" || host == "www.tiktokv.com"
+        ) {
+            return candidate
         }
-        
-        val finalId = videoId?.takeIf { it.isNotBlank() }
-            ?: throw PinvaultException("No encontré el video en ese enlace. Usa un enlace de video de TikTok.")
-        
-        return "https://www.tiktok.com/@user/video/$finalId"
+
+        val path = uri.path.orEmpty()
+        val videoId = videoPathPattern.find(path)?.groupValues?.getOrNull(1)
+        if (videoId != null) {
+            return "https://www.tiktok.com/@user/video/$videoId"
+        }
+
+        // www.tiktok.com/t/ZT... también es un enlace corto de compartir.
+        if (path.startsWith("/t/")) {
+            return candidate
+        }
+
+        throw PinvaultException(
+            "No encontré el video en ese enlace. Usa un enlace de video de TikTok."
+        )
     }
 
     private fun parse(url: String, json: String): YouTubeVideoInfo {

@@ -29,6 +29,7 @@ class PinvaultCore {
   Future<String> download({
     required String url,
     required SettingsModel settings,
+    List<String>? selectedIds,
   }) async {
     final result = await _methods.invokeMethod<String>('download', {
       'url': url,
@@ -36,6 +37,27 @@ class PinvaultCore {
       'maxItems': settings.maxItems,
       'includeVideos': settings.includeVideos,
       'imageQuality': settings.imageQuality,
+      if (selectedIds != null && selectedIds.isNotEmpty) 'pinIds': selectedIds,
+    });
+    if (result == null || result.isEmpty) {
+      throw const PinvaultCoreException('No se pudo crear la descarga.');
+    }
+    return result;
+  }
+
+  /// Descarga una lista explícita de pins de Pinterest (p. ej. relacionados).
+  Future<String> downloadSelection({
+    required List<String> pinIds,
+    required SettingsModel settings,
+    String? title,
+  }) async {
+    final result = await _methods.invokeMethod<String>('downloadSelection', {
+      'pinIds': pinIds,
+      'folder': settings.folder,
+      'maxItems': settings.maxItems,
+      'includeVideos': settings.includeVideos,
+      'imageQuality': settings.imageQuality,
+      if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
     });
     if (result == null || result.isEmpty) {
       throw const PinvaultCoreException('No se pudo crear la descarga.');
@@ -162,6 +184,14 @@ class PinvaultCore {
   Future<YouTubeSessionModel> clearYouTubeSession() async {
     final result = await _methods.invokeMethod<dynamic>('clearYouTubeSession');
     return YouTubeSessionModel.fromMap(_map(result));
+  }
+
+  /// Abre la vista previa de un pin por su ID (incluye relacionados cacheados).
+  Future<PreviewModel> pinPreview(String pinId) async {
+    final result = await _methods.invokeMethod<dynamic>('pinPreview', {
+      'pinId': pinId,
+    });
+    return PreviewModel.fromMap(_map(result));
   }
 
   /// Obtiene pines relacionados para un pin dado (Pinterest)

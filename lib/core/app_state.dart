@@ -95,15 +95,17 @@ class AppState extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
-      String url = item.url;
-      if (selectedItems != null && selectedItems.isNotEmpty) {
-        // Para descargas por lotes, pasamos los IDs seleccionados
-        url = '${item.url}?selected=${selectedItems.map((e) => e.id).join(',')}';
-      }
-      final id = await core.download(url: url, settings: settings);
+      final selectedIds = selectedItems != null && selectedItems.isNotEmpty
+          ? selectedItems.map((e) => e.id).where((id) => id.isNotEmpty).toList()
+          : null;
+      final id = await core.download(
+        url: item.url,
+        settings: settings,
+        selectedIds: selectedIds,
+      );
       tabIndex = 2;
-      notice = selectedItems != null && selectedItems.length > 1
-          ? '${selectedItems.length} pines añadidos a la cola'
+      notice = selectedIds != null && selectedIds.length > 1
+          ? '${selectedIds.length} pines añadidos a la cola'
           : 'Descarga añadida a la cola';
       _noticeId++;
       notifyListeners();
@@ -115,12 +117,48 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Obtiene pines relacionados para un pin (Pinterest)
-  Future<List<PreviewItemModel>> fetchRelatedPins(String pinId, {int limit = 20}) async {
+  /// Descarga una selección explícita de pins (p. ej. pines relacionados).
+  Future<String?> startPinSelection({
+    required List<String> pinIds,
+    String? title,
+  }) async {
+    final ids = pinIds.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (ids.isEmpty) return null;
+    error = null;
+    notifyListeners();
     try {
-      return await core.relatedPins(pinId, limit: limit);
+      final id = await core.downloadSelection(
+        pinIds: ids,
+        settings: settings,
+        title: title,
+      );
+      tabIndex = 2;
+      notice = ids.length == 1
+          ? 'Pin añadido a la cola'
+          : '${ids.length} pines añadidos a la cola';
+      _noticeId++;
+      notifyListeners();
+      return id;
     } catch (e) {
-      return const [];
+      error = readableError(e);
+      notifyListeners();
+      return null;
+    }
+  }
+
+  /// Obtiene pines relacionados para un pin (Pinterest)
+  Future<List<PreviewItemModel>> fetchRelatedPins(String pinId, {int limit = 20}) =>
+      core.relatedPins(pinId, limit: limit);
+
+  /// Abre un pin relacionado usando el objeto ya descargado (o lo resuelve).
+  Future<PreviewModel?> openPinPreview(String pinId) async {
+    error = null;
+    try {
+      return await core.pinPreview(pinId);
+    } catch (e) {
+      error = readableError(e);
+      notifyListeners();
+      return null;
     }
   }
 

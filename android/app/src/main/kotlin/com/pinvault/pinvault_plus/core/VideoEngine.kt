@@ -236,6 +236,8 @@ object VideoEngine {
         onStatus: (String) -> Unit = {},
         youtubeClient: String? = null,
         cookiesFile: File? = null,
+        muxedOnly: Boolean = false,
+        audioSource: String? = null,
     ): File = executeDownload(
         context = context,
         url = url,
@@ -249,22 +251,32 @@ object VideoEngine {
     ) {
         if (mode == "audio") {
             if (mp3Bitrate > 0) {
-                addOption("-f", "ba/b")
+                // audioSource permite forzar una fuente concreta (TikTok: el
+                // MP4 con AAC) para que FFmpeg convierta de verdad al bitrate
+                // elegido; si la fuente ya es MP3, yt-dlp copia sin recodificar.
+                addOption("-f", audioSource ?: "ba/b")
                 addOption("-x")
                 addOption("--audio-format", "mp3")
                 addOption("--audio-quality", "${mp3Bitrate}K")
             } else {
                 val exact = audioFormatId?.takeIf { it.isNotBlank() && it != "best" }
-                addOption("-f", exact ?: "ba/b")
+                addOption("-f", exact ?: audioSource ?: "ba/b")
                 addOption("-x")
                 addOption("--audio-format", "best")
             }
         } else {
             val exact = formatId?.takeIf { it.isNotBlank() }
             val selector = when {
-                // Preferimos AAC (m4a) para que el MP4 final sea compatible con
-                // la galería y reproductores de Android. Opus obliga a MKV.
-                exact != null -> "$exact+ba[ext=m4a]/$exact+ba/$exact"
+                // TikTok suele servir formatos ya multiplexados (video+audio):
+                // pedir el format_id solo evita intentar fusionar una pista
+                // de audio que no existe.
+                exact != null && muxedOnly -> exact
+                exact != null ->
+                    // Preferimos AAC (m4a) para que el MP4 final sea compatible con
+                    // la galería y reproductores de Android. Opus obliga a MKV.
+                    "$exact+ba[ext=m4a]/$exact+ba/$exact"
+                muxedOnly && height > 0 -> "b[height<=$height]/b"
+                muxedOnly -> "b"
                 height > 0 -> "bv*[height<=$height]+ba[ext=m4a]/bv*[height<=$height]+ba/b[height<=$height]/bv*+ba/b"
                 else -> "bv*+ba[ext=m4a]/bv*+ba/b"
             }

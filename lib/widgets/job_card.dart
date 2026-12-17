@@ -43,8 +43,10 @@ class JobCard extends StatelessWidget {
         ? PinGradients.violet
         : job.isYouTube
             ? PinGradients.networkYoutube
-            : PinGradients.accent;
-    final icon = job.isYouTube
+            : job.isTikTok
+                ? PinGradients.networkTikTok
+                : PinGradients.accent;
+    final icon = job.isYouTube || job.isTikTok
         ? (isAudio ? Icons.music_note_rounded : Icons.play_arrow_rounded)
         : job.isBoard
             ? Icons.dashboard_customize_rounded

@@ -158,6 +158,8 @@ class JobModel {
 
   bool get isYouTube => network == 'youtube';
 
+  bool get isTikTok => network == 'tiktok';
+
   bool get isAudio => kind == 'audio';
 
   double get progress {

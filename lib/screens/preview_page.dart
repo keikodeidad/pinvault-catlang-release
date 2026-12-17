@@ -4,6 +4,7 @@ import '../core/app_scope.dart';
 import '../core/app_state.dart';
 import '../core/format.dart';
 import '../core/models.dart';
+import '../core/pinvault_core.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
 
@@ -17,11 +18,28 @@ class PreviewPage extends StatefulWidget {
 }
 
 class _PreviewPageState extends State<PreviewPage> {
+  static const int _relatedLimit = 40;
   final Set<String> _selectedIds = {};
   bool _selectMode = false;
   List<PreviewItemModel> _relatedPins = [];
   bool _loadingRelated = false;
   String? _relatedError;
+  final Set<String> _relatedSelectedIds = {};
+  bool _relatedSelectMode = false;
+  bool _startingRelated = false;
+  bool _autoLoadRequested = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_autoLoadRequested) return;
+    _autoLoadRequested = true;
+    if (widget.preview.network != 'pinterest') return;
+    final app = AppScope.of(context);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadRelatedPins(app);
+    });
+  }
 
   void _toggleSelect(String id) {
     setState(() {
@@ -31,6 +49,10 @@ class _PreviewPageState extends State<PreviewPage> {
         _selectedIds.add(id);
       }
       _selectMode = _selectedIds.isNotEmpty;
+      if (_selectMode) {
+        _relatedSelectMode = false;
+        _relatedSelectedIds.clear();
+      }
     });
   }
 
@@ -42,7 +64,101 @@ class _PreviewPageState extends State<PreviewPage> {
         _selectedIds.addAll(widget.preview.items.map((e) => e.id));
       }
       _selectMode = _selectedIds.isNotEmpty;
+      if (_selectMode) {
+        _relatedSelectMode = false;
+        _relatedSelectedIds.clear();
+      }
     });
+  }
+
+  void _toggleRelatedSelect(String id) {
+    if (id.isEmpty) return;
+    setState(() {
+      if (_relatedSelectedIds.contains(id)) {
+        _relatedSelectedIds.remove(id);
+      } else {
+        _relatedSelectedIds.add(id);
+      }
+      _selectMode = false;
+      _selectedIds.clear();
+    });
+  }
+
+  void _setRelatedSelectMode(bool value) {
+    setState(() {
+      _relatedSelectMode = value;
+      if (!value) {
+        _relatedSelectedIds.clear();
+      } else {
+        _selectMode = false;
+        _selectedIds.clear();
+      }
+    });
+  }
+
+  void _selectFirstRelated(int count) {
+    final ids = _relatedPins
+        .map((pin) => pin.id)
+        .where((id) => id.isNotEmpty)
+        .toList(growable: false);
+    setState(() {
+      _relatedSelectMode = true;
+      _selectMode = false;
+      _selectedIds.clear();
+      _relatedSelectedIds
+        ..clear()
+        ..addAll(ids.take(count));
+    });
+  }
+
+  void _clearRelatedSelection() {
+    setState(() => _relatedSelectedIds.clear());
+  }
+
+  Future<void> _openRelatedPin(PreviewItemModel pin) async {
+    if (_relatedSelectMode) {
+      _toggleRelatedSelect(pin.id);
+      return;
+    }
+    final app = AppScope.of(context);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final preview = await app.openPinPreview(pin.id);
+    if (!mounted) return;
+    if (preview != null) {
+      navigator.pushReplacement(
+        MaterialPageRoute(builder: (_) => PreviewPage(preview: preview)),
+      );
+    } else if (app.error != null) {
+      showPinSnack(context, app.error!, error: true);
+    }
+  }
+
+  Future<void> _downloadRelatedSelected(AppState app) async {
+    if (_startingRelated) return;
+    final orderedIds = _relatedPins
+        .map((pin) => pin.id)
+        .where((id) => id.isNotEmpty && _relatedSelectedIds.contains(id))
+        .toList(growable: false);
+    if (orderedIds.isEmpty) return;
+    setState(() => _startingRelated = true);
+    final title = widget.preview.title.trim();
+    final id = await app.startPinSelection(
+      pinIds: orderedIds,
+      title: title.isNotEmpty ? 'Relacionados de $title' : 'Pines relacionados',
+    );
+    if (!mounted) return;
+    setState(() => _startingRelated = false);
+    if (id != null) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      showPinSnack(
+        context,
+        orderedIds.length == 1
+            ? 'Relacionado añadido a la cola'
+            : '${orderedIds.length} relacionados añadidos a la cola',
+      );
+    } else if (app.error != null) {
+      showPinSnack(context, app.error!, error: true);
+    }
   }
 
   Future<void> _downloadSelected(AppState app) async {
@@ -69,33 +185,49 @@ class _PreviewPageState extends State<PreviewPage> {
     }
   }
 
-  Future<void> _loadRelatedPins(AppState app) async {
-    if (_relatedPins.isNotEmpty || _loadingRelated) return;
-    if (widget.preview.items.isEmpty) return;
-    
-    // Usar el primer pin que tenga ID para buscar relacionados
-    final firstPin = widget.preview.items.firstWhere(
-      (item) => item.id.isNotEmpty,
-      orElse: () => widget.preview.items.first,
-    );
-    if (firstPin.id.isEmpty) return;
+  /// ID numérico con el que RelatedPinFeed puede buscar relacionados. Los
+  /// pines venidos de "relacionados" usan IDs codificados ("e1_...") que la
+  /// API no acepta, así que para ellos no mostramos la sección.
+  String? _relatedSourceId() {
+    final preview = widget.preview;
+    final canonical = RegExp(r'/pin/(\d+)').firstMatch(preview.url)?.group(1);
+    if (canonical != null && canonical.isNotEmpty) return canonical;
+    for (final item in preview.items) {
+      if (RegExp(r'^\d+$').hasMatch(item.id)) return item.id;
+    }
+    return null;
+  }
 
-    setState(() => _loadingRelated = true);
+  Future<void> _loadRelatedPins(AppState app) async {
+    if (_loadingRelated || _relatedPins.isNotEmpty) return;
+    if (widget.preview.items.isEmpty) return;
+    final pinId = _relatedSourceId();
+    if (pinId == null) return;
+
+    setState(() {
+      _loadingRelated = true;
+      _relatedError = null;
+    });
     try {
-      final related = await app.fetchRelatedPins(firstPin.id, limit: 12);
-      if (mounted) {
-        setState(() {
-          _relatedPins = related;
-          _loadingRelated = false;
-        });
-      }
+      final related = await app.fetchRelatedPins(pinId, limit: _relatedLimit);
+      if (!mounted) return;
+      setState(() {
+        _relatedPins = related;
+        _loadingRelated = false;
+        _relatedSelectedIds.removeWhere(
+          (id) => !related.any((pin) => pin.id == id),
+        );
+        if (_relatedPins.isEmpty) {
+          _relatedSelectMode = false;
+          _relatedSelectedIds.clear();
+        }
+      });
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _relatedError = 'No se pudieron cargar pines relacionados';
-          _loadingRelated = false;
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _relatedError = readableError(e);
+        _loadingRelated = false;
+      });
     }
   }
 
@@ -122,10 +254,15 @@ class _PreviewPageState extends State<PreviewPage> {
                     }),
                     icon: const Icon(Icons.close_rounded),
                   )
-                : IconButton(
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const Icon(Icons.arrow_back_rounded),
-                  ),
+                : _relatedSelectMode
+                    ? IconButton(
+                        onPressed: () => _setRelatedSelectMode(false),
+                        icon: const Icon(Icons.close_rounded),
+                      )
+                    : IconButton(
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      ),
             actions: _selectMode
                 ? [
                     IconButton(
@@ -144,7 +281,11 @@ class _PreviewPageState extends State<PreviewPage> {
                     ? [
                         IconButton(
                           tooltip: 'Seleccionar pines',
-                          onPressed: () => setState(() => _selectMode = true),
+                          onPressed: () => setState(() {
+                            _selectMode = true;
+                            _relatedSelectMode = false;
+                            _relatedSelectedIds.clear();
+                          }),
                           icon: const Icon(Icons.checklist_rounded),
                         ),
                       ]
@@ -271,24 +412,23 @@ class _PreviewPageState extends State<PreviewPage> {
                   ),
                 ),
                 // Sección de pines relacionados
-                if (widget.preview.network == 'pinterest' && widget.preview.items.isNotEmpty) ...[
+                if (widget.preview.network == 'pinterest' &&
+                    widget.preview.items.isNotEmpty &&
+                    _relatedSourceId() != null) ...[
                   const SizedBox(height: 24),
                   _RelatedPinsSection(
                     relatedPins: _relatedPins,
                     loading: _loadingRelated,
                     error: _relatedError,
                     onLoad: () => _loadRelatedPins(app),
-                    onPinTap: (pin) {
-                      // Analizar el pin relacionado
-                      final navigator = Navigator.of(context, rootNavigator: true);
-                      app.analyze('https://www.pinterest.com/pin/${pin.id}/').then((preview) {
-                        if (preview != null && mounted) {
-                          navigator.pushReplacement(
-                            MaterialPageRoute(builder: (_) => PreviewPage(preview: preview)),
-                          );
-                        }
-                      });
-                    },
+                    selectMode: _relatedSelectMode,
+                    selectedIds: _relatedSelectedIds,
+                    onToggleSelectMode: () =>
+                        _setRelatedSelectMode(!_relatedSelectMode),
+                    onToggleSelect: _toggleRelatedSelect,
+                    onSelectFirst: _selectFirstRelated,
+                    onClearSelection: _clearRelatedSelection,
+                    onPinTap: _openRelatedPin,
                   ),
                 ],
                 const SizedBox(height: 100), // Espacio para la barra inferior
@@ -299,28 +439,61 @@ class _PreviewPageState extends State<PreviewPage> {
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: _selectMode
-              ? FilledButton.icon(
-                  onPressed: _selectedIds.isEmpty ? null : () => _downloadSelected(app),
-                  icon: const Icon(Icons.download_rounded),
-                  label: Text('Descargar ${_selectedIds.length} pines'),
+          child: _relatedSelectMode
+              ? Row(
+                  children: [
+                    OutlinedButton(
+                      onPressed: _startingRelated
+                          ? null
+                          : () => _setRelatedSelectMode(false),
+                      child: const Text('Cancelar'),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _relatedSelectedIds.isEmpty || _startingRelated
+                            ? null
+                            : () => _downloadRelatedSelected(app),
+                        icon: _startingRelated
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.download_rounded),
+                        label: Text(
+                          _relatedSelectedIds.isEmpty
+                              ? 'Elige relacionados'
+                              : 'Descargar ${_relatedSelectedIds.length} relacionados',
+                        ),
+                      ),
+                    ),
+                  ],
                 )
-              : FilledButton.icon(
-                  onPressed: () async {
-                    final id = await app.startDownload(target: widget.preview);
-                    if (!context.mounted) return;
-                    if (id != null) {
-                      Navigator.of(context).popUntil((route) => route.isFirst);
-                      showPinSnack(context, 'Descarga añadida a la cola');
-                    } else if (app.error != null) {
-                      showPinSnack(context, app.error!, error: true);
-                    }
-                  },
-                  icon: const Icon(Icons.download_rounded),
-                  label: Text(
-                    isBoard ? 'Descargar tablero completo' : 'Descargar',
-                  ),
-                ),
+              : _selectMode
+                  ? FilledButton.icon(
+                      onPressed: _selectedIds.isEmpty
+                          ? null
+                          : () => _downloadSelected(app),
+                      icon: const Icon(Icons.download_rounded),
+                      label: Text('Descargar ${_selectedIds.length} pines'),
+                    )
+                  : FilledButton.icon(
+                      onPressed: () async {
+                        final id = await app.startDownload(target: widget.preview);
+                        if (!context.mounted) return;
+                        if (id != null) {
+                          Navigator.of(context).popUntil((route) => route.isFirst);
+                          showPinSnack(context, 'Descarga añadida a la cola');
+                        } else if (app.error != null) {
+                          showPinSnack(context, app.error!, error: true);
+                        }
+                      },
+                      icon: const Icon(Icons.download_rounded),
+                      label: Text(
+                        isBoard ? 'Descargar tablero completo' : 'Descargar',
+                      ),
+                    ),
         ),
       ),
     );
@@ -463,6 +636,12 @@ class _RelatedPinsSection extends StatelessWidget {
     required this.error,
     required this.onLoad,
     required this.onPinTap,
+    required this.selectMode,
+    required this.selectedIds,
+    required this.onToggleSelectMode,
+    required this.onToggleSelect,
+    required this.onSelectFirst,
+    required this.onClearSelection,
   });
 
   final List<PreviewItemModel> relatedPins;
@@ -470,205 +649,326 @@ class _RelatedPinsSection extends StatelessWidget {
   final String? error;
   final VoidCallback onLoad;
   final ValueChanged<PreviewItemModel> onPinTap;
+  final bool selectMode;
+  final Set<String> selectedIds;
+  final VoidCallback onToggleSelectMode;
+  final ValueChanged<String> onToggleSelect;
+  final ValueChanged<int> onSelectFirst;
+  final VoidCallback onClearSelection;
+
+  List<int> _quickCounts(int total) =>
+      <int>[5, 10, 20].where((n) => n > 0 && n < total).toList(growable: false);
+
+  Widget _header(ThemeData theme, {Widget? trailing}) {
+    return Row(
+      children: [
+        const Icon(Icons.auto_awesome_rounded, color: PinColors.accent, size: 20),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            relatedPins.isEmpty
+                ? 'Pines relacionados'
+                : 'Pines relacionados (${relatedPins.length})',
+            style: theme.textTheme.titleMedium,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        ?trailing,
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
     if (relatedPins.isEmpty && !loading && error == null) {
-      return SurfaceCard(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.auto_awesome_rounded, color: PinColors.accent, size: 20),
-                const SizedBox(width: 8),
-                Text('Pines relacionados', style: theme.textTheme.titleMedium),
-                const Spacer(),
-                TextButton.icon(
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: SurfaceCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _header(
+                theme,
+                trailing: TextButton.icon(
                   onPressed: onLoad,
                   icon: const Icon(Icons.refresh_rounded, size: 16),
                   label: const Text('Cargar'),
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Descubre contenido similar basado en este pin',
-              style: theme.textTheme.bodySmall,
-            ),
-          ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Descubre contenido similar basado en este pin',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
         ),
       );
     }
 
     if (loading) {
-      return SurfaceCard(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.auto_awesome_rounded, color: PinColors.accent, size: 20),
-                const SizedBox(width: 8),
-                Text('Pines relacionados', style: theme.textTheme.titleMedium),
-                const Spacer(),
-                SizedBox(
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: SurfaceCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _header(
+                theme,
+                trailing: const SizedBox(
                   width: 18,
                   height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: PinColors.accent),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 80,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: 6,
-                itemBuilder: (_, _) => Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: Container(
-                    width: 80,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: PinColors.accent,
                   ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  childAspectRatio: 0.62,
+                ),
+                itemCount: 6,
+                itemBuilder: (_, _) => Container(
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
 
     if (error != null) {
-      return SurfaceCard(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.auto_awesome_rounded, color: PinColors.accent, size: 20),
-                const SizedBox(width: 8),
-                Text('Pines relacionados', style: theme.textTheme.titleMedium),
-                const Spacer(),
-                TextButton.icon(
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: SurfaceCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _header(
+                theme,
+                trailing: TextButton.icon(
                   onPressed: onLoad,
                   icon: const Icon(Icons.refresh_rounded, size: 16),
                   label: const Text('Reintentar'),
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(error!, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
-          ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                error!,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.error),
+              ),
+            ],
+          ),
         ),
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          child: Row(
-            children: [
-              Icon(Icons.auto_awesome_rounded, color: PinColors.accent, size: 20),
-              const SizedBox(width: 8),
-              Text('Pines relacionados', style: theme.textTheme.titleMedium),
-            ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _header(
+            theme,
+            trailing: TextButton.icon(
+              onPressed: onToggleSelectMode,
+              icon: Icon(
+                selectMode ? Icons.close_rounded : Icons.checklist_rounded,
+                size: 17,
+              ),
+              label: Text(selectMode ? 'Cancelar' : 'Seleccionar'),
+            ),
           ),
-        ),
-        SizedBox(
-          height: 120,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+          Text(
+            selectMode
+                ? '${selectedIds.length} de ${relatedPins.length} seleccionados'
+                : 'Toca para abrir; usa Seleccionar para descargar varios.',
+            style: theme.textTheme.bodySmall,
+          ),
+          if (selectMode) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final n in _quickCounts(relatedPins.length))
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => onSelectFirst(n),
+                    label: Text('Primeros $n'),
+                  ),
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => onSelectFirst(relatedPins.length),
+                  label: Text('Todos (${relatedPins.length})'),
+                ),
+                if (selectedIds.isNotEmpty)
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: onClearSelection,
+                    label: const Text('Ninguno'),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 12),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 0.62,
+            ),
             itemCount: relatedPins.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 10),
             itemBuilder: (context, index) {
               final pin = relatedPins[index];
-              return _RelatedPinCard(pin: pin, onTap: () => onPinTap(pin));
+              return _RelatedPinCard(
+                pin: pin,
+                selectMode: selectMode,
+                isSelected: selectedIds.contains(pin.id),
+                onTap: () => onPinTap(pin),
+              );
             },
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
 class _RelatedPinCard extends StatelessWidget {
-  const _RelatedPinCard({required this.pin, required this.onTap});
+  const _RelatedPinCard({
+    required this.pin,
+    required this.onTap,
+    this.selectMode = false,
+    this.isSelected = false,
+  });
 
   final PreviewItemModel pin;
   final VoidCallback onTap;
+  final bool selectMode;
+  final bool isSelected;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
-        child: Container(
-          width: 80,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: theme.colorScheme.outline.withValues(alpha: 0.3),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ThumbImage(
-                        url: pin.thumbnail,
-                        icon: pin.isVideo
-                            ? Icons.play_circle_fill_rounded
-                            : Icons.image_rounded,
-                      ),
-                      if (pin.isVideo)
-                        Center(
-                          child: Container(
-                            width: 28,
-                            height: 28,
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.5),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.play_arrow_rounded,
-                              color: Colors.white,
-                              size: 18,
-                            ),
-                          ),
-                        ),
-                    ],
+              ThumbImage(
+                url: pin.thumbnail,
+                icon: pin.isVideo
+                    ? Icons.play_circle_fill_rounded
+                    : Icons.image_rounded,
+              ),
+              if (pin.isVideo)
+                Center(
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 22,
+                    ),
+                  ),
+                ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(8, 18, 8, 7),
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.transparent, Color(0xD9000000)],
+                    ),
+                  ),
+                  child: Text(
+                    pin.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      height: 1.15,
+                    ),
                   ),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
-                child: Text(
-                  pin.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(fontSize: 10),
+              if (isSelected)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: PinColors.accent.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: PinColors.accent, width: 2),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+              if (selectMode)
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? PinColors.accent
+                          : Colors.black.withValues(alpha: 0.5),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: isSelected ? Colors.transparent : Colors.white70,
+                        width: 2,
+                      ),
+                    ),
+                    child: isSelected
+                        ? const Icon(
+                            Icons.check_rounded,
+                            color: Colors.white,
+                            size: 17,
+                          )
+                        : null,
+                  ),
+                ),
             ],
           ),
         ),

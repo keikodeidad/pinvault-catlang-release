@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -43,6 +44,48 @@ class PinterestApi(
     @Volatile
     private var csrfToken = randomToken()
 
+    /**
+     * Pines crudos ya descargados (p. ej. del feed de relacionados). Pinterest
+     * usa IDs codificados para algunos pines ("e1_...") que no se pueden pedir
+     * de nuevo con `PinResource`; guardarlos permite descargarlos y abrirlos sin
+     * volver a resolverlos.
+     */
+    private val pinCache = ConcurrentHashMap<String, JSONObject>()
+
+    fun cachePin(pin: JSONObject) {
+        val id = pin.stringOrNull("id") ?: pin.stringOrNull("entityId") ?: return
+        pinCache[id] = pin
+        pin.stringOrNull("entityId")?.let { pinCache[it] = pin }
+    }
+
+    fun cachedPin(id: String): JSONObject? = pinCache[id]
+
+    fun pinTarget(
+        media: PinMedia,
+        sourceUrl: String? = null,
+        fallbackId: String? = null,
+    ): ResolvedTarget {
+        val id = media.id.ifBlank { fallbackId.orEmpty() }
+        val subtitle = listOfNotNull(media.author, media.boardName)
+            .joinToString(" · ")
+            .ifBlank { "Pinterest" }
+        return ResolvedTarget(
+            network = "pinterest",
+            kind = TargetKind.PIN,
+            title = media.title.ifBlank { "Pin $id" },
+            subtitle = subtitle,
+            cover = media.thumbnail,
+            total = media.files.size.coerceAtLeast(1),
+            items = if (media.files.isEmpty()) emptyList() else listOf(media),
+            sourceUrl = sourceUrl
+                ?: media.sourceUrl
+                ?: "https://www.pinterest.com/pin/$id/",
+            pinId = id,
+            owner = media.author,
+            boardName = media.boardName,
+        )
+    }
+
     private fun randomToken(): String {
         val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         return (1..32).map { chars[Random.nextInt(chars.length)] }.joinToString("")
@@ -74,7 +117,9 @@ class PinterestApi(
         target: PinterestTarget.Pin,
         imageQuality: String,
     ): ResolvedTarget {
-        val pin = pin(target.id)
+        val pin = runCatching { pin(target.id) }.getOrNull()
+            ?: cachedPin(target.id)
+            ?: throw PinvaultException("No pude abrir ese pin de Pinterest.")
         val media = toPinMedia(pin, imageQuality)
         val title = media.title.ifBlank { "Pin ${target.id}" }
         val subtitle = listOfNotNull(media.author, media.boardName)
@@ -302,6 +347,9 @@ class PinterestApi(
             is JSONObject -> data.optJSONArray("results")?.objects() ?: emptyList()
             else -> emptyList()
         }
+        // Guardamos los pines tal cual: algunos usan IDs codificados que no se
+        // pueden recuperar después con PinResource.
+        pins.forEach { cachePin(it) }
         return pins.take(maxItems)
     }
 
@@ -454,6 +502,9 @@ class PinterestApi(
     // Extracción de medios
     // ---------------------------------------------------------------------
 
+    private fun fallbackPinTitle(id: String): String =
+        if (id.startsWith("e1_")) "Pin relacionado" else "Pin $id"
+
     fun toPinMedia(pin: JSONObject, imageQuality: String = "orig"): PinMedia {
         val id = pin.stringOrNull("id") ?: pin.stringOrNull("entityId") ?: "sin_id"
         val title = sequenceOf(
@@ -463,7 +514,7 @@ class PinterestApi(
             pin.stringOrNull("description"),
             pin.stringOrNull("alt_text"),
         ).filterNotNull().map { it.trim() }.firstOrNull { it.isNotBlank() }
-            ?: "Pin $id"
+            ?: fallbackPinTitle(id)
 
         val author = pin.optJSONObject("pinner")?.let {
             it.stringOrNull("full_name") ?: it.stringOrNull("username")

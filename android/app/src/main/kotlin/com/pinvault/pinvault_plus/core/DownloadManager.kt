@@ -12,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -56,17 +57,61 @@ class DownloadManager(
         const val TAG = "PinvaultDl"
     }
 
-    fun start(url: String, options: DownloadOptions): String {
+    fun start(
+        url: String,
+        options: DownloadOptions,
+        selectedIds: List<String> = emptyList(),
+    ): String {
         val id = "job_" + UUID.randomUUID().toString().take(8)
-        // Extraer IDs seleccionados de la URL (formato: ?selected=id1,id2,id3)
-        val selectedIds = parseSelectedIds(url)
+        // Los IDs seleccionados pueden venir como argumento o incrustados en
+        // la URL (formato antiguo: ?selected=id1,id2,id3).
+        val explicit = selectedIds.map { it.trim() }.filter { it.isNotEmpty() }
+        val selected = if (explicit.isNotEmpty()) explicit.toSet() else parseSelectedIds(url)
         val cleanUrl = stripSelectedParam(url)
-        val runtime = JobRuntime(id, cleanUrl, options, selectedPinIds = selectedIds)
+        val effective = if (selected.isNotEmpty()) {
+            // La selección explícita manda: si el usuario marcó un video, se descarga.
+            options.copy(includeVideos = true)
+        } else {
+            options
+        }
+        val runtime = JobRuntime(id, cleanUrl, effective, selectedPinIds = selected)
         jobs[id] = runtime
-        Log.i(TAG, "start $id url=$cleanUrl max=${options.maxItems} videos=${options.includeVideos} selected=${selectedIds.size}")
+        Log.i(TAG, "start $id url=$cleanUrl max=${options.maxItems} videos=${options.includeVideos} selected=${selected.size}")
         emitJob(runtime, force = true)
         runtime.job = scope.launch {
             runJob(runtime)
+        }
+        return id
+    }
+
+    /**
+     * Descarga una lista explícita de pins (por ejemplo los marcados en
+     * "Pines relacionados") sin depender de resolver un tablero o un único pin.
+     */
+    fun startSelection(
+        pinIds: List<String>,
+        options: DownloadOptions,
+        title: String? = null,
+    ): String {
+        val ids = pinIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) {
+            throw PinvaultException("Selecciona al menos un pin para descargar.")
+        }
+        val id = "job_" + UUID.randomUUID().toString().take(8)
+        // Al seleccionar pines concretos (incluidos videos) siempre respetamos
+        // la selección, aunque el usuario tenga "incluir videos" desactivado.
+        val effective = options.copy(includeVideos = true)
+        val runtime = JobRuntime(
+            id = id,
+            url = "",
+            options = effective,
+            selectedPinIds = ids.toSet(),
+        )
+        jobs[id] = runtime
+        Log.i(TAG, "start selection $id pins=${ids.size} title=${title.orEmpty()}")
+        emitJob(runtime, force = true)
+        runtime.job = scope.launch {
+            runSelectionJob(runtime, ids, title)
         }
         return id
     }
@@ -128,7 +173,7 @@ class DownloadManager(
         Log.i(TAG, "start tiktok $id mode=${options.mode} height=${options.height}")
         emitJob(runtime, force = true)
         runtime.job = scope.launch {
-            runYouTubeJob(runtime, options) // TikTok usa la misma lógica que YouTube (yt-dlp)
+            runTikTokJob(runtime, options)
         }
         return id
     }
@@ -155,17 +200,80 @@ class DownloadManager(
     fun snapshot(jobId: String): Map<String, Any?>? = jobs[jobId]?.let { snapshot(it) }
 
     private suspend fun runJob(runtime: JobRuntime) {
-        try {
+        executeJob(runtime) {
             update(runtime) {
                 status = "resolving"
                 title = "Analizando enlace…"
                 current = null
             }
-            val resolved = api.resolve(
+            api.resolve(
                 runtime.url,
                 previewLimit = runtime.options.maxItems,
                 imageQuality = runtime.options.imageQuality,
             )
+        }
+    }
+
+    private suspend fun runSelectionJob(
+        runtime: JobRuntime,
+        pinIds: List<String>,
+        title: String?,
+    ) {
+        executeJob(runtime) {
+            val jobTitle = title?.takeIf { it.isNotBlank() } ?: "Pines seleccionados"
+            update(runtime) {
+                status = "resolving"
+                this.title = jobTitle
+                current = "Cargando pines seleccionados…"
+            }
+            val items = mutableListOf<PinMedia>()
+            for ((index, pinId) in pinIds.withIndex()) {
+                if (runtime.cancelled) break
+                update(runtime) {
+                    current = "Cargando pin ${index + 1}/${pinIds.size}…"
+                }
+                val media = runCatching {
+                    api.cachedPin(pinId)?.let { api.toPinMedia(it, runtime.options.imageQuality) }
+                }.getOrNull()?.takeIf { it.files.isNotEmpty() }
+                    ?: runCatching {
+                        api.toPinMedia(api.pin(pinId), runtime.options.imageQuality)
+                    }.getOrNull()?.takeIf { it.files.isNotEmpty() }
+                    ?: runCatching {
+                        api.resolve(
+                            "https://www.pinterest.com/pin/$pinId/",
+                            previewLimit = 1,
+                            imageQuality = runtime.options.imageQuality,
+                        ).items.firstOrNull()
+                    }.getOrNull()
+                if (media != null && media.files.isNotEmpty()) {
+                    items.add(media)
+                } else {
+                    Log.w(TAG, "selection pin $pinId could not be resolved")
+                }
+            }
+            if (items.isEmpty()) {
+                throw PinvaultException("No pude cargar los pines seleccionados.")
+            }
+            ResolvedTarget(
+                network = "pinterest",
+                kind = TargetKind.PIN,
+                title = jobTitle,
+                subtitle = null,
+                cover = items.firstOrNull()?.thumbnail,
+                total = items.size,
+                items = items,
+                sourceUrl = "https://www.pinterest.com/",
+                boardName = null,
+            )
+        }
+    }
+
+    private suspend fun executeJob(
+        runtime: JobRuntime,
+        resolve: suspend () -> ResolvedTarget,
+    ) {
+        try {
+            val resolved = resolve()
             update(runtime) {
                 kind = resolved.kind.name.lowercase()
                 title = resolved.title
@@ -429,6 +537,221 @@ class DownloadManager(
         }
     }
 
+    private suspend fun runTikTokJob(
+        runtime: JobRuntime,
+        options: YouTubeDownloadOptions,
+    ) {
+        val workDir = File(cacheDir(), "pinvault_tiktok")
+        try {
+            update(runtime) {
+                status = "resolving"
+                title = "Analizando TikTok…"
+                current = null
+                currentProgress = 0f
+            }
+            val video = TikTokApi.resolve(context, runtime.url) { status ->
+                update(runtime) { current = status }
+            }
+            if (video.isLive) {
+                throw PinvaultException("Los directos de TikTok no se pueden descargar.")
+            }
+            val isAudio = options.isAudio
+            if (!isAudio && video.videoQualities.isEmpty()) {
+                throw PinvaultException("TikTok no publicó formatos de video para este enlace.")
+            }
+
+            update(runtime) {
+                kind = options.mode
+                title = video.title
+                total = 1
+                status = "downloading"
+                folder = options.folder
+                current = if (isAudio) "Preparando audio…" else "Preparando video…"
+            }
+
+            val processId = UUID.randomUUID().toString().take(8)
+            runtime.activeVideoIds.add(processId)
+            val cookiesFile = CookieStore.existingFile(context, "tiktok")
+
+            val selectedQuality = when {
+                options.formatId != null -> video.videoQualities.firstOrNull {
+                    it.formatId == options.formatId
+                }
+                options.height > 0 -> video.videoQualities.firstOrNull {
+                    it.height == options.height
+                }
+                else -> video.videoQualities.firstOrNull()
+            }
+
+            var file: File? = null
+            var lastError: Throwable? = null
+            val exactFormats = if (isAudio) {
+                listOf(options.audioFormatId?.takeIf { it != "best" }, null)
+            } else {
+                listOf(options.formatId, null)
+            }.distinct()
+            var attempt = 0
+            downloadLoop@ for (formatId in exactFormats) {
+                if (runtime.cancelled) break
+                attempt++
+                try {
+                    update(runtime) {
+                        current = if (isAudio) "Descargando audio…" else "Descargando video…"
+                    }
+                    file = VideoEngine.downloadYouTube(
+                        context = context,
+                        url = video.sourceUrl,
+                        workDir = workDir,
+                        baseName = "${runtime.id}_${processId}_$attempt",
+                        mode = options.mode,
+                        height = options.height,
+                        formatId = if (isAudio) null else formatId,
+                        audioFormatId = if (isAudio) formatId else null,
+                        mp3Bitrate = options.mp3Bitrate,
+                        processId = processId,
+                        onProgress = { pct, line ->
+                            update(runtime) {
+                                if (pct >= 0) {
+                                    currentProgress = (pct / 100f).coerceIn(0f, 1f)
+                                } else if (line.isNotBlank() && !line.startsWith("[")) {
+                                    current = line.take(90)
+                                }
+                            }
+                        },
+                        onStatus = { status ->
+                            update(runtime) { current = status }
+                        },
+                        youtubeClient = null,
+                        cookiesFile = cookiesFile,
+                        muxedOnly = !isAudio && formatId != null &&
+                            selectedQuality?.formatId == formatId &&
+                            selectedQuality.muxed,
+                        // En TikTok el audio suelto suele ser la pista completa
+                        // de la canción; extraer del MP4 da el audio real del video.
+                        audioSource = if (isAudio) "b[ext=mp4]/b/ba" else null,
+                    )
+                    lastError = null
+                    break@downloadLoop
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastError = e
+                    val message = e.message ?: e.toString()
+                    Log.w(TAG, "tiktok format=$formatId failed: $message")
+                    if (formatId != null && "requested format is not available" in message.lowercase()) {
+                        continue
+                    }
+                    throw e
+                }
+            }
+
+            if (runtime.cancelled) return
+            val downloaded = file ?: throw (
+                lastError ?: PinvaultException("No pude descargar el video de TikTok.")
+                )
+
+            val ext = downloaded.extension.lowercase().ifBlank {
+                if (isAudio) "m4a" else "mp4"
+            }
+            val mime = MediaStoreSaver.mimeFor(ext, isVideo = !isAudio, isAudio = isAudio)
+            val saved = saver.save(
+                source = downloaded,
+                fileName = tiktokFileName(video, options, ext),
+                mime = mime,
+                isVideo = !isAudio,
+                folder = options.folder,
+                subfolder = null,
+                isAudio = isAudio,
+            )
+            downloaded.delete()
+            lastSavedUri = saved.uri
+            lastSavedMime = saved.mime
+
+            runtime.completed.incrementAndGet()
+            runtime.bytes.addAndGet(saved.bytes.coerceAtLeast(0))
+            runtime.addItem(
+                mapOf(
+                    "id" to video.id,
+                    "title" to video.title.take(80),
+                    "type" to if (isAudio) "audio" else "video",
+                    "file" to saved.displayPath.substringAfterLast('/'),
+                    "path" to saved.displayPath,
+                    "uri" to saved.uri.toString(),
+                    "status" to "ok",
+                ),
+            )
+            update(runtime, force = true) {
+                status = "completed"
+                current = null
+                currentProgress = 1f
+                finishedAt = System.currentTimeMillis()
+            }
+            val destination = if (isAudio) "Music" else "Movies"
+            emit(
+                mapOf(
+                    "type" to "toast",
+                    "message" to "${if (isAudio) "Audio" else "Video"} guardado en $destination/${options.folder}",
+                ),
+            )
+        } catch (e: CancellationException) {
+            runtime.cancelled = true
+            cleanupVideoWork(runtime.id, workDir)
+            update(runtime, force = true) {
+                status = "cancelled"
+                current = null
+                currentProgress = 0f
+                finishedAt = System.currentTimeMillis()
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "tiktok job failed: ${e.message}", e)
+            cleanupVideoWork(runtime.id, workDir)
+            update(runtime, force = true) {
+                status = "failed"
+                error = TikTokApi.friendlyMessage(e.message)
+                current = null
+                currentProgress = 0f
+                finishedAt = System.currentTimeMillis()
+            }
+        }
+    }
+
+    private fun cleanupVideoWork(prefix: String, dir: File) {
+        dir.listFiles { file ->
+            file.name.startsWith("${prefix}_") || file.name.startsWith("$prefix.")
+        }?.forEach { file ->
+            runCatching { file.delete() }
+        }
+    }
+
+    private fun tiktokFileName(
+        video: YouTubeVideoInfo,
+        options: YouTubeDownloadOptions,
+        extension: String,
+    ): String {
+        val slug = video.title
+            .replace(Regex("""[^\p{L}\p{N}]+"""), "_")
+            .trim('_')
+            .take(56)
+            .ifBlank {
+                video.author.orEmpty()
+                    .replace(Regex("""[^\p{L}\p{N}]+"""), "_")
+                    .trim('_')
+                    .take(32)
+            }
+            .ifBlank { "tiktok" }
+        val id = video.id
+            .filter { it.isLetterOrDigit() }
+            .take(19)
+            .ifBlank { "tiktok" }
+        val suffix = when {
+            options.isAudio && options.mp3Bitrate > 0 -> "_${options.mp3Bitrate}kbps"
+            options.isAudio -> "_audio"
+            options.height > 0 -> "_${options.height}p"
+            else -> "_best"
+        }
+        return "${slug}_$id$suffix.${extension}"
+    }
+
     private fun cleanupYouTubeWork(prefix: String) {
         val dir = File(cacheDir(), "pinvault_youtube")
         dir.listFiles { file ->
@@ -573,7 +896,7 @@ class DownloadManager(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            Log.w(TAG, "item failed pin=${task.pin.id}: ${e.message}")
+            Log.w(TAG, "item failed pin=${task.pin.id} url=${task.file.url.take(150)}: ${e.message}")
             runtime.failed.incrementAndGet()
             runtime.addItem(
                 mapOf(
@@ -640,6 +963,45 @@ class DownloadManager(
     }
 
     private suspend fun httpDownload(
+        url: String,
+        dest: File,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        var lastError: PinvaultException? = null
+        var currentUrl = url
+        for (attempt in 0 until 3) {
+            if (attempt > 0) {
+                dest.delete()
+                delay(400L * attempt)
+            }
+            try {
+                httpDownloadOnce(currentUrl, dest, onProgress)
+                return
+            } catch (e: PinvaultException) {
+                val msg = e.message.orEmpty()
+                // Algunos pines no tienen "originals" público (403) pero sí 736x.
+                if (attempt == 0 &&
+                    msg.contains("403") &&
+                    currentUrl.contains("/originals/")
+                ) {
+                    currentUrl = currentUrl.replace("/originals/", "/736x/")
+                    Log.w(TAG, "http originals 403, probando 736x: ${currentUrl.take(100)}")
+                    lastError = e
+                    continue
+                }
+                val transient = msg.contains("respondió 403") ||
+                    msg.contains("respondió 429") ||
+                    Regex("""respondió 5\d\d""").containsMatchIn(msg)
+                if (!transient) throw e
+                Log.w(TAG, "http retry ${attempt + 1}/3 for ${currentUrl.take(100)}: $msg")
+                lastError = e
+            }
+        }
+        dest.delete()
+        throw lastError ?: PinvaultException("No pude descargar el archivo.")
+    }
+
+    private suspend fun httpDownloadOnce(
         url: String,
         dest: File,
         onProgress: (Long, Long) -> Unit,
